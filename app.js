@@ -1767,8 +1767,8 @@ function App() {
   // 条件を丸ごとリセット（デフォルト値へ）。出発駅も既定に戻す（Cookieは消さない）。
   const resetConditions = () => {
     setHf({ ...DEFAULT_HF, timeRanges: {} });
-    setHardWishes({}); setSoftWishes([]); setBases([BASE_DEFAULT]);
-    setShown([]); setExcluded([]); setChosen(null); setRerollUsed(false);
+    setHardWishes({}); setBases([BASE_DEFAULT]);
+    setShown([]); setExcluded([]); setChosen(null); setDrawing(false);
     setMissionList(null); setMissionN(1);
     setLastRecordedId(null); setFromShare(false);
   };
@@ -3058,8 +3058,11 @@ function Manage({ stations, onChange, chosenHistory, lastRecordedId, onClearReco
         ＋ ココイッタを登録
       </Btn>
 
-      {/* 登録モーダル：画面いっぱい。ここでだけ ＋1/−1 ができる */}
-      {regOpen && (
+      {/* 登録モーダル：画面いっぱい。ここでだけ ＋1/−1 ができる。
+          画面の入れ物(.fade)の中に置くと、アニメーションの影響でその要素が
+          position:fixed の基準になり、画面いっぱいに広がらず下部バーにも
+          隠れてしまう。body 直下に出して確実に最前面にする。 */}
+      {regOpen && ReactDOM.createPortal((
         <div style={{ position: "fixed", inset: 0, background: C.paper, zIndex: 60, display: "flex", flexDirection: "column" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "16px 16px 12px", borderBottom: `1px solid ${C.line}` }}>
             <div style={{ fontFamily: SANS, fontSize: 19, fontWeight: 800, color: C.ink }}>ココイッタを登録・編集</div>
@@ -3084,7 +3087,7 @@ function Manage({ stations, onChange, chosenHistory, lastRecordedId, onClearReco
             </div>
           </div>
         </div>
-      )}
+      ), document.body)}
 
       <div style={{ height: 18 }} />
 

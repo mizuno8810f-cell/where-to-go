@@ -1,7 +1,12 @@
 * { -webkit-tap-highlight-color: transparent; box-sizing: border-box; }
 button:focus-visible, input:focus-visible { outline: 3px solid #13A899; outline-offset: 2px; }
+/* .fade は画面全体の入れ物。中に全画面モーダル(position:fixed)を持つので、
+   transform を一切使わない。transform が効いている要素は fixed の
+   封じ込めブロックになり、中のモーダルが画面いっぱいに広がれなくなる
+   （fill-mode:both では終了後も単位行列が残り、none を指定しても同じ）。
+   そのため .fade は不透明度だけで見せる。 */
 .fade { animation: fade .28s ease both; }
-@keyframes fade { from { opacity: 0; transform: translateY(6px);} to { opacity:1; transform:none;} }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
 .deal { animation: deal .34s cubic-bezier(.2,.7,.2,1) both; }
 @keyframes deal { from { opacity:0; transform: translateY(14px) scale(.98);} to { opacity:1; transform:none;} }
 .reveal { animation: reveal .5s cubic-bezier(.2,.7,.2,1) both; }
