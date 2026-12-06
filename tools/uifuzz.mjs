@@ -18,12 +18,24 @@ const MOODS = ['飲みに行きたい','ご飯を楽しみたい','カフェに�
                '外で遊びたい','深夜から遊びたい','一日遊びたい','少しだけ'];
 const TIERS = ['有名な所だけ','あまり知られてない所も','どんな駅でもOK'];
 
+import { writeFileSync } from 'node:fs';
+
+const OUT = process.env.FUZZ_OUT || 'fuzz_findings.txt';
 const findings = [];
+// 見つけたそばからファイルに書く。途中で止めても結果が残るように。
+const flush = () => {
+  const lines = [`==== UIランダム操作（途中経過を随時更新） ====`];
+  [...findings].sort((a,b)=>b.count-a.count)
+    .forEach(f => lines.push(`[${f.kind}] ${f.detail}\n    ${f.count}回 (seed: ${f.seeds.join(',')})`));
+  if (findings.length === 0) lines.push('ここまで問題は見つかっていません。');
+  writeFileSync(OUT, lines.join('\n') + '\n');
+};
 const add = (kind, detail, seed) => {
   const key = kind + '|' + detail;
   let f = findings.find(x => x.key === key);
   if (!f) { f = { key, kind, detail, count: 0, seeds: [] }; findings.push(f); }
   f.count++; if (f.seeds.length < 3) f.seeds.push(seed);
+  flush();
 };
 
 function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
@@ -207,7 +219,8 @@ for (let run = 0; run < N; run++) {
   }
   for (const e of errs) add('実行時エラー', e.slice(0, 110), seed);
   await ctx.close();
-  if ((run+1) % 20 === 0) console.error(`  ... ${run+1}/${N}`);
+  flush();
+  console.error(`  ... ${run+1}/${N} (見つかった問題 ${findings.length}種)`);
 }
 await b.close();
 
