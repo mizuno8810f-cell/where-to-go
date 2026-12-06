@@ -138,9 +138,10 @@ const isRecent = (st) => st.lastVisit && NOW - Date.parse(st.lastVisit) < RECENT
 // priorityMode: standard=有名な所だけ(P1) / hidden=あまり知られてない所も(P1,2) / adventure=どんな駅でもOK(P1,2,3)
 const PRIORITY_SET = { standard: [1], hidden: [1, 2], adventure: [1, 2, 3] };
 // timeFilters: [{ map, min, max }] 各出発駅ごとの所要時間マップと許容範囲
-function applyHard(list, hf, timeFilters, wishes) {
+function applyHard(list, hf, timeFilters, wishes, mainWish, companion) {
   const allowed = PRIORITY_SET[hf.priority] || PRIORITY_SET.standard;
   const wishKeys = wishes ? Object.keys(wishes) : [];
+  const musts = MAIN_GROUPS.filter((g) => mainWish && mainWish[g.k] === "must");
   const filters = timeFilters && timeFilters.length ? timeFilters : [];
   return list.filter((st) => {
     if (!allowed.includes(st.pr)) return false;
@@ -154,6 +155,12 @@ function applyHard(list, hf, timeFilters, wishes) {
     }
     // 履歴：only=行ってない場所だけ（訪問済み除外）／prefer=優先（除外せず10件抽選で重み）／all=気にしない
     if (hf.history === "only" && st.visited) return false;
+    // 「今日のメイン」で“絶対”を選んだ系統は、4以上の駅だけ残す
+    for (const g of musts) {
+      if (mainScore(st, g) < 4) return false;
+    }
+    // 子ども連れは、子どもが楽しめる駅だけ（飲み屋街などを外す）
+    if (companion === "kids" && (st.scores.kids || 0) < 4) return false;
     // 絶対条件フェーズの気分＝絞り込み：on は 4以上、top（長押し=最優先）は 5 のみ。
     for (const k of wishKeys) {
       const need = wishes[k] === "top" ? 5 : 4;
@@ -266,8 +273,24 @@ function softWeight(st, softWishes) {
   return w;
 }
 // 履歴「行ってない場所を優先」：行った回数に応じて 0.7^visitCount（10件の絞り込みにだけ効かせる）
+/* 10件を引くときの重み。「ちょっと」と「恋人と」はここで効かせる。
+   絞り込まないので候補は減らないが、当たりやすさが変わる。 */
+function softWeight2(st, mainWish, companion) {
+  let w = 1;
+  if (mainWish) {
+    for (const g of MAIN_GROUPS) {
+      if (mainWish[g.k] === "soft") w *= Math.pow(2.2, mainScore(st, g) - 3);
+    }
+  }
+  if (companion === "lover") w *= Math.pow(2.2, (st.scores.romantic || 3) - 3);
+  return w;
+}
+
 function historyWeight(st, hf) {
-  return hf.history === "prefer" ? Math.pow(0.7, st.visitCount || 0) : 1;
+  // 0.7 だと「前に行った駅がまた出る」が最大の不満要因（全体の14%）だった。
+  // 0.2 にすると1回行った駅は5分の1、2回なら25分の1の確率になり、
+  // 「行ってない場所だけ」にして候補が0件になる事故も起こさない。
+  return hf.history === "prefer" ? Math.pow(0.2, st.visitCount || 0) : 1;
 }
 const prefersReduce = () =>
   typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -332,6 +355,43 @@ function shortestTimes(sourceId) {
   }
   return { dist, hops };
 }
+
+/* 「今日のメインは？」の4択。細かい気分19個のうち「何をするか」系12個を
+   過不足なく4つに畳んだもの。1つずつ3段階で答える。
+     絶対      … 絞り込む（その系統が4以上の駅だけ）
+     ちょっと  … 絞り込まないが、抽選で当たりやすくする
+     どっちでも … 何もしない                                            */
+const MAIN_GROUPS = [
+  // 「カフェ(cafe)」はここに入れない。個人店が1〜2軒あるだけの住宅街にも4が付いていて
+  // （311駅がカフェだけ4）、ごはん目当てで選んだ人の期待と合わない。カフェは下の
+  // 「ぶらぶら・のんびり」側に入れている。
+  { k: "eat", icon: "🍽", label: "食べる・飲む", keys: ["gourmet", "drinking"] },
+  { k: "play", icon: "🛍", label: "買う・遊ぶ", keys: ["shopping", "entertainment"] },
+  { k: "green", icon: "🌿", label: "自然・景色", keys: ["nature", "outdoor", "scenery"] },
+  // 「変わった場所(unique)」は入れない。工場地帯や空港整備地区のように
+  // 珍しくても歩く街ではない駅が混ざるため。unique は下の細かい指定に残す。
+  { k: "stroll", icon: "🚶", label: "ぶらぶら・のんびり", keys: ["walk", "relax", "cafe"] },
+];
+const mainScore = (st, g) => Math.max(...g.keys.map((k) => st.scores[k] || 0));
+
+/* 誰と出かけるか。求めるものが根本から変わるので最初に聞く。
+   子ども連れだけは絞り込む（飲み屋街を出さないため）。他は重み付けに留める。 */
+const COMPANIONS = [
+  { k: "solo", label: "ひとり" },
+  { k: "lover", label: "恋人と" },
+  { k: "friend", label: "友だちと" },
+  { k: "kids", label: "家族と（子どもあり）" },
+  { k: "family", label: "家族と（大人だけ）" },
+];
+
+// 状況の条件。4択とは別に、その日の事情として常に出しておく。
+// 「今日の事情」。押すとその条件を満たす駅だけに絞る。
+// 「お酒を飲む」をここに置いているのは、4択の「食べる・飲む」だけでは
+// ご飯の街と飲みの街を区別できず、飲みたい人の期待外れが一番多かったため。
+const SITUATIONS = [
+  ["drinking", "🍺 お酒を飲む"],
+  ["rainyDay", "☔ 雨でも"], ["lateNight", "🌙 深夜も"], ["fullDay", "🗓 一日"], ["shortStay", "⏱ 少しだけ"],
+];
 
 // 希望条件のUI定義（グループ・絵文字・ラベル・dateScoresキー）
 const WISH_GROUPS = [
@@ -428,6 +488,18 @@ function cautionNotes(st, hops, withStay) {
   }
   const kw = SEASON_KW.find((k) => text.indexOf(k) >= 0);
   if (kw) out.push(`「${kw}」が見どころの街です。時期を外すと静かかもしれません。`);
+  // 市場は昼で店じまい（豊洲市場は一般の入場が15時まで、築地場外も夕方には閉まる）
+  if (/市場/.test(text)) {
+    out.push("市場のお店は朝から昼までが中心です。夕方以降はほとんど閉まっているので、午前中に行くのがおすすめです。");
+  }
+  // 改札の外に出られない駅（海芝浦など）。行ってから気づくと取り返しがつかない。
+  if (st.name === "海芝浦") {
+    out.push("改札の外に出られない駅です。ホームに面した海芝公園（9時〜20時半）だけが目的地になります。本数も少ないので帰りの時刻を先に調べてください。");
+  }
+  // スタジアムや競馬場など、開催日しか成立しない場所
+  if (/スタジアム|競馬場|イベント会場|展示会場|ドーム/.test(text)) {
+    out.push("イベントや試合の開催日が前提の場所です。開催がない日は静かなので、日程を確かめてから行ってください。");
+  }
   if (text && strengthTags(st, 5).length <= 1) {
     out.push("目立つ見どころが少なめです。目的がはっきりしているとき向きです。");
   }
@@ -1500,7 +1572,9 @@ function App() {
   const [motionOn, setMotionOn] = useState(motionEnabled()); // 演出のON/OFF（設定）
   const [mapKey, setMapKey] = useState(mapApp().k);          // 地図アプリ（設定）
   const pendingAction = useRef(null);                   // 認証後に実行したい操作
-  const [moodOpen, setMoodOpen] = useState(false); // STEP1「その他の絶対条件」の折りたたみ
+  const [moodOpen, setMoodOpen] = useState(false); // STEP1「もっと細かく」の折りたたみ
+  const [companion, setCompanion] = useState("");  // 誰と出かける？
+  const [mainWish, setMainWish] = useState({});    // 今日のメイン: {eat:"must"|"soft", ...}
   const [bases, setBases] = useState([BASE_DEFAULT]); // 出発駅（複数可）
   const [hardWishes, setHardWishes] = useState({}); // 絶対条件フェーズ(STEP1)：絞り込み { key:"on"(4以上)|"top"(5のみ) }
   // 結果表示（相性タグ）用に両方を合成
@@ -1669,10 +1743,10 @@ function App() {
   ), [bases, timeMaps, hf]);
 
   const candidates = useMemo(() => {
-    const filtered = applyHard(stations, hf, timeFilters, hardWishes);
+    const filtered = applyHard(stations, hf, timeFilters, hardWishes, mainWish, companion);
     // 同名駅（路線違い）は、一番早く着ける1件だけを候補に残す
     return dedupeByName(filtered, (st) => { const m = maxTime(st); return m == null ? Infinity : m; });
-  }, [stations, hf, timeFilters, hardWishes]);
+  }, [stations, hf, timeFilters, hardWishes, mainWish, companion]);
   const count = candidates.length;
   const hardWishKeyCount = Object.keys(hardWishes).length;
 
@@ -1688,7 +1762,7 @@ function App() {
           : { min: nextHf.timeMin, max: nextHf.timeMax };
         return { map: timeMaps[i] || {}, min: r.min, max: r.max };
       }).filter(Boolean);
-      const list = applyHard(stations, nextHf, tfs, nextWishes);
+      const list = applyHard(stations, nextHf, tfs, nextWishes, mainWish, companion);
       return dedupeByName(list, () => 0).length;
     };
     const out = [];
@@ -1760,7 +1834,7 @@ function App() {
     }
     // 実際に増えるものだけ、多い順に最大3件
     return out.filter((o) => o.n > count).sort((a, b) => b.n - a.n).slice(0, 3);
-  }, [count, stations, hf, hardWishes, bases, timeMaps]);
+  }, [count, stations, hf, hardWishes, bases, timeMaps, mainWish, companion]);
   // 全駅（同名は1件に集約）。おまかせ＝出発駅/距離を無視して全駅から。
 
   // 所要時間：駅ごとに設定するトグル。ONにしたら各出発駅の範囲を現在の共通範囲で初期化。
@@ -1775,7 +1849,7 @@ function App() {
   // 条件を丸ごとリセット（デフォルト値へ）。出発駅も既定に戻す（Cookieは消さない）。
   const resetConditions = () => {
     setHf({ ...DEFAULT_HF, timeRanges: {} });
-    setHardWishes({}); setBases([BASE_DEFAULT]);
+    setHardWishes({}); setCompanion(""); setMainWish({}); setBases([BASE_DEFAULT]);
     setShown([]); setExcluded([]); setChosen(null); setDrawing(false);
     setMissionList(null); setMissionN(1);
     setLastRecordedId(null); setFromShare(false);
@@ -1871,14 +1945,14 @@ function App() {
 
   // ① 絶対条件で候補を出す → 10件を表示（「行ってない場所を優先」時は 0.7^行った回数 で重み付け）
   const search10 = () => {
-    setShown(sampleBy(candidates, 10, (s) => historyWeight(s, hf)));
+    setShown(sampleBy(candidates, 10, (s) => historyWeight(s, hf) * softWeight2(s, mainWish, companion)));
     setExcluded([]); setChosen(null); setDrawing(motionOn); setScreen("pick10");
   };
 
   // 今日の気分（任意条件フェーズ）画面へ
   // 10件を引き直す。回数の制限はしない（同じ条件で気が済むまで引ける）。
   const reroll = () => {
-    setShown(sampleBy(candidates, 10, (s) => historyWeight(s, hf)));
+    setShown(sampleBy(candidates, 10, (s) => historyWeight(s, hf) * softWeight2(s, mainWish, companion)));
     setExcluded([]); setChosen(null); setDrawing(motionOn); setScreen("pick10");
   };
 
@@ -2320,6 +2394,75 @@ function App() {
             </div>
           )}
 
+          <FieldLabel eyebrow="WHO" title="誰と出かける？" />
+          <Row>
+            {COMPANIONS.map((c) => (
+              <Chip key={c.k} active={companion === c.k}
+                onClick={() => setCompanion(companion === c.k ? "" : c.k)}>{c.label}</Chip>
+            ))}
+          </Row>
+          {companion === "kids" && (
+            <div style={{ background: "rgba(14,140,129,.08)", border: `1px solid rgba(14,140,129,.28)`, borderRadius: 12, padding: "10px 13px", margin: "-8px 0 18px" }}>
+              <p style={{ fontFamily: SANS, fontSize: 12.5, color: C.signalDim, margin: 0, lineHeight: 1.65 }}>
+                子どもが遊べる場所だけに絞ります。飲み屋街などは出ません。
+              </p>
+            </div>
+          )}
+          {companion === "lover" && (
+            <div style={{ background: "rgba(14,140,129,.08)", border: `1px solid rgba(14,140,129,.28)`, borderRadius: 12, padding: "10px 13px", margin: "-8px 0 18px" }}>
+              <p style={{ fontFamily: SANS, fontSize: 12.5, color: C.signalDim, margin: 0, lineHeight: 1.65 }}>
+                デート向きの街が当たりやすくなります（候補は減りません）。
+              </p>
+            </div>
+          )}
+          {companion !== "kids" && companion !== "lover" && <div style={{ height: 18 }} />}
+
+          <FieldLabel eyebrow="MAIN" title="今日のメインは？" />
+          <div style={{ display: "grid", gap: 8, marginBottom: 10 }}>
+            {MAIN_GROUPS.map((g) => {
+              const v = mainWish[g.k] || "";
+              const set = (nv) => {
+                if (window.Sfx) { window.Sfx.unlock(); window.Sfx.tap(); }
+                setMainWish((cur) => { const n = { ...cur }; if (nv) n[g.k] = nv; else delete n[g.k]; return n; });
+              };
+              const Seg = ({ val, children }) => (
+                <button onClick={() => set(val)} style={{
+                  flex: 1, padding: "9px 4px", cursor: "pointer",
+                  border: "none", borderLeft: `1px solid ${C.line}`,
+                  background: v === val ? (val === "must" ? C.signal : "rgba(14,140,129,.16)") : "transparent",
+                  color: v === val ? (val === "must" ? "#fff" : C.signalDim) : C.muted,
+                  fontFamily: SANS, fontSize: 12, fontWeight: 700, whiteSpace: "nowrap",
+                }}>{children}</button>
+              );
+              return (
+                <div key={g.k} style={{
+                  border: `1.5px solid ${v ? C.signal : C.line}`, borderRadius: 12,
+                  background: C.paperCard, overflow: "hidden",
+                }}>
+                  <div style={{ padding: "9px 12px 7px", fontFamily: SANS, fontSize: 14.5, fontWeight: 700, color: C.ink }}>
+                    {g.icon} {g.label}
+                  </div>
+                  <div style={{ display: "flex", borderTop: `1px solid ${C.line}` }}>
+                    <Seg val="">どっちでも</Seg>
+                    <Seg val="soft">ちょっと</Seg>
+                    <Seg val="must">絶対</Seg>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <p style={{ fontFamily: SANS, fontSize: 11.5, color: C.muted, margin: "0 2px 14px", lineHeight: 1.65 }}>
+            <b>絶対</b>＝それができる場所だけに絞ります。<b>ちょっと</b>＝絞らずに、当たりやすくします。
+          </p>
+
+          <FieldLabel eyebrow="TODAY" title="今日の事情" />
+          <Row>
+            {SITUATIONS.map(([k, label]) => (
+              <Chip key={k} active={!!hardWishes[k]} onClick={() => toggleHardWish(k)}>{label}</Chip>
+            ))}
+          </Row>
+          <div style={{ height: 18 }} />
+
           <FieldLabel eyebrow="RANGE" title="どんなところまで候補に入れる？" />
           <Row>
             <Chip active={hf.priority === "standard"} onClick={() => setHf({ ...hf, priority: "standard" })}>有名な所だけ</Chip>
@@ -2349,7 +2492,7 @@ function App() {
           </Row>
           <div style={{ height: 18 }} />
 
-          {/* その他の絶対条件（旧・今日の気分）：折りたたみ */}
+          {/* 細かい気分19個：慣れた人向けに折りたたみで残す */}
           <button
             onClick={() => { if (window.Sfx) { window.Sfx.unlock(); window.Sfx.tap(); } setMoodOpen((v) => !v); }}
             style={{
@@ -2361,7 +2504,7 @@ function App() {
             <span>
               <span style={{ display: "block", fontFamily: MONO, fontSize: 11, letterSpacing: 2, color: C.signal, fontWeight: 700 }}>OTHER</span>
               <span style={{ display: "block", fontFamily: SANS, fontSize: 16, fontWeight: 700, color: C.ink, marginTop: 2 }}>
-                その他の絶対条件{hardWishKeyCount > 0 ? `（${hardWishKeyCount}）` : ""}
+                もっと細かく指定する{hardWishKeyCount > 0 ? `（${hardWishKeyCount}）` : ""}
               </span>
             </span>
             <span style={{ fontFamily: MONO, fontSize: 18, color: C.signal, fontWeight: 700 }}>{moodOpen ? "－" : "＋"}</span>

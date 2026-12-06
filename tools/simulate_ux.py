@@ -62,7 +62,40 @@ def shortest(src):
     return d
 
 
-def apply_hard(hf, tmaps, wishes, visited):
+# 「今日のメインは？」の4択（app.js の MAIN_GROUPS と同じ）
+MAIN_GROUPS = {
+    "eat":    ["gourmet", "drinking"],
+    "play":   ["shopping", "entertainment"],
+    "green":  ["nature", "outdoor", "scenery"],
+    "stroll": ["walk", "relax", "cafe"],
+}
+MOOD2GROUP = {}
+for _g, _ks in MAIN_GROUPS.items():
+    for _k in _ks:
+        MOOD2GROUP[_k] = _g
+# 「今日の事情」のチップ。app.js の SITUATIONS と同じ（お酒を飲む を含む）
+SITUATION = {"drinking", "rainyDay", "lateNight", "fullDay", "shortStay"}
+COMPANION_OF = {
+    "ひとり": "solo", "恋人": "lover", "友人": "friend", "同僚": "friend",
+    "家族（子ども）": "kids", "家族": "family", "配偶者": "family",
+}
+
+
+def main_score(st, g):
+    return max(st["scores"].get(k, 0) for k in MAIN_GROUPS[g])
+
+
+def soft_weight2(st, mains, companion):
+    w = 1.0
+    for g, v in (mains or {}).items():
+        if v == "soft":
+            w *= 2.2 ** (main_score(st, g) - 3)
+    if companion == "lover":
+        w *= 2.2 ** (st["scores"].get("romantic", 3) - 3)
+    return w
+
+
+def apply_hard(hf, tmaps, wishes, visited, mains=None, companion=None):
     allowed = PRIORITY_SET[hf["tier"]]
     out = []
     for st in STATIONS:
@@ -79,6 +112,15 @@ def apply_hard(hf, tmaps, wishes, visited):
             if not ok:
                 continue
         if hf["history"] == "only" and visited.get(st["id"], 0) > 0:
+            continue
+        bad = False
+        for g, v in (mains or {}).items():
+            if v == "must" and main_score(st, g) < 4:
+                bad = True
+                break
+        if bad:
+            continue
+        if companion == "kids" and st["scores"].get("kids", 0) < 4:
             continue
         bad = False
         for k, mode in wishes.items():
@@ -149,7 +191,9 @@ def session_conditions(p, scene, rng):
     favs = list(p["favs"])
     rng.shuffle(favs)
     k = rng.choice([0, 1, 1, 2])
-    intent = set(favs[:k]) | set(SCENE_INTENT[scene["key"]])
+    strong = set(SCENE_INTENT[scene["key"]])     # その日の事情。はっきり意識している
+    weak = set(favs[:k])                          # ふだんの好み。なんとなく
+    intent = weak | strong
     # 家族連れは、言語化しないが「子どもが楽しめること」が常に目的にある
     if p["companion"].startswith("家族"):
         intent.add("_kids")
@@ -164,24 +208,44 @@ def session_conditions(p, scene, rng):
     elif scene["key"] == "fullday":
         tmax = max(tmax, 90)
 
-    # 「その他の絶対条件」は折りたたまれている。開くかどうかは習熟度しだい。
-    # 条件を開く率。既定では「その他の絶対条件」が折りたたまれているため低い。
-    # DOKOIKU_OPEN=front を付けると「条件を前に出した場合」を試算できる。
-    if os.environ.get("DOKOIKU_OPEN") == "front":
-        open_rate = {"低": 0.60, "中": 0.85, "高": 0.95}[p["skill"]]
-    else:
+    wishes, mains, companion = {}, {}, None
+
+    if os.environ.get("DOKOIKU_UI") == "old":
+        # 旧UI: 気分19個が「その他の絶対条件」に折りたたまれていた
         open_rate = {"低": 0.20, "中": 0.50, "高": 0.80}[p["skill"]]
-    wishes = {}
-    if rng.random() < open_rate:
-        # 開いた人は、目的のうち1〜2個を条件にする（全部は入れない）
-        cands = [k for k in intent if not k.startswith("_")]
-        rng.shuffle(cands)
-        for k in cands[: rng.choice([1, 1, 2])]:
-            wishes[k] = "top" if (p["uses_longpress"] and rng.random() < 0.3) else "on"
+        if rng.random() < open_rate:
+            cands = [k for k in intent if not k.startswith("_")]
+            rng.shuffle(cands)
+            for k in cands[: rng.choice([1, 1, 2])]:
+                wishes[k] = "top" if (p["uses_longpress"] and rng.random() < 0.3) else "on"
+    else:
+        # 新UI: 「誰と」と「今日のメイン4択」は常に見えているので、ほぼ全員が答える。
+        # 状況（雨/深夜/一日/少しだけ）もチップで常時出ている。
+        companion = COMPANION_OF.get(p["companion"])
+        if rng.random() > {"低": 0.15, "中": 0.07, "高": 0.03}[p["skill"]]:
+            pass          # ほとんどの人は「誰と」を答える
+        else:
+            companion = None
+        for k in intent:
+            if k.startswith("_"):
+                continue
+            if k in SITUATION:
+                # 事情のチップはそのまま絶対条件になる
+                if rng.random() < 0.8:
+                    wishes[k] = "on"
+                continue
+            g = MOOD2GROUP.get(k)
+            if not g:
+                continue
+            # はっきりした目的なら「絶対」、なんとなくなら「ちょっと」を選ぶ
+            if mains.get(g) == "must":
+                continue
+            pm = 0.70 if k in strong else 0.25
+            mains[g] = "must" if rng.random() < pm else "soft"
     return {
         "hf": {"tier": p["base_tier"], "timeOn": True, "tmin": tmin, "tmax": tmax,
                "history": "prefer"},
-        "wishes": wishes,
+        "wishes": wishes, "mains": mains, "companion": companion,
         "intent": intent,
     }
 
@@ -204,12 +268,8 @@ def judge(p, st, intent, scene, tmaps):
     bad = []
     for k in intent:
         if k == "_kids":
-            # 子ども連れ: 遊べる/自然/屋内 のどれかが要る。飲み屋街だけは外れ。
-            if max(sc.get("entertainment", 0), sc.get("nature", 0), sc.get("outdoor", 0),
-                   sc.get("indoor", 0), sc.get("shopping", 0)) < 4:
-                bad.append("子どもが楽しめる要素が無い")
-            elif sc.get("drinking", 0) >= 5 and sc.get("entertainment", 0) < 4:
-                bad.append("飲み屋街で子連れ向きでない")
+            if sc.get("kids", 0) < 4:
+                bad.append("子ども向けではない")
             continue
         if sc.get(k, 0) < 3:
             bad.append(f"{MOOD_JA.get(k, k)}を求めていたのに弱い")
@@ -263,12 +323,16 @@ def run(n_persona=500, months=12, seed=424242):
             tmaps = tmaps_multi if p["uses_multi_base"] else tmaps_single
             rec["n"] += 1
 
-            cands = dedupe(apply_hard(cond["hf"], tmaps, cond["wishes"], visited), tmaps)
+            cands = dedupe(apply_hard(cond["hf"], tmaps, cond["wishes"], visited,
+                                      cond.get("mains"), cond.get("companion")), tmaps)
             if not cands:
                 # 条件をゆるめる提案に従う人もいる（習熟度が高いほど従う）
-                if rng.random() < {"低": 0.25, "中": 0.5, "高": 0.8}[p["skill"]] and cond["wishes"]:
+                if rng.random() < {"低": 0.25, "中": 0.5, "高": 0.8}[p["skill"]]:
                     cond["wishes"] = {}
-                    cands = dedupe(apply_hard(cond["hf"], tmaps, {}, visited), tmaps)
+                    soft = {g: "soft" for g in (cond.get("mains") or {})}
+                    cands = dedupe(apply_hard(cond["hf"], tmaps, {}, visited,
+                                              soft, cond.get("companion")), tmaps)
+                    cond["mains"] = soft
                 if not cands:
                     rec["zero"] += 1
                     streak_bad += 1
@@ -278,7 +342,8 @@ def run(n_persona=500, months=12, seed=424242):
                         rec["churn"] = s
                     continue
 
-            shown = sample_by(cands, 10, lambda s_: 0.7 ** visited.get(s_["id"], 0), rng)
+            shown = sample_by(cands, 10, lambda s_: (0.2 ** visited.get(s_["id"], 0))
+                                  * soft_weight2(s_, cond.get("mains"), cond.get("companion")), rng)
             # 「ここは嫌だ」で外す
             keep = [x for x in shown if rng.random() > p["picky"] * 0.25]
             if not keep:
@@ -287,7 +352,8 @@ def run(n_persona=500, months=12, seed=424242):
             tries = 0
             while tries < 2 and rng.random() < p["picky"] * 0.4:
                 rec["rerolls"] += 1
-                shown = sample_by(cands, 10, lambda s_: 0.7 ** visited.get(s_["id"], 0), rng)
+                shown = sample_by(cands, 10, lambda s_: (0.2 ** visited.get(s_["id"], 0))
+                                  * soft_weight2(s_, cond.get("mains"), cond.get("companion")), rng)
                 keep = [x for x in shown if rng.random() > p["picky"] * 0.25] or shown
                 tries += 1
 
@@ -313,7 +379,7 @@ def run(n_persona=500, months=12, seed=424242):
 
             log.append({"seg": p["seg_label"], "scene": scene["label"], "skill": p["skill"],
                         "tier": p["base_tier"], "bad": len(bad) > 0, "zero": False,
-                        "wishes": len(cond["wishes"]), "companion": p["companion"],
+                        "wishes": len(cond["wishes"]) + len(cond.get("mains") or {}), "companion": p["companion"],
                         "nth": s + 1, "home": p["home"]})
             if streak_bad >= 4:
                 churned_at = s

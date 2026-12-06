@@ -21,7 +21,7 @@ PATH = os.path.join(ROOT, "data", "stations.json")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from curated_features import CURATED, SCORE_FIXES, PROFILES, KEYS, BASE
-from curated_core import CORE, FIVES, FOURS, PRIORITY_FIX, ICONIC, LATE_NIGHT
+from curated_core import CORE, FIVES, FOURS, PRIORITY_FIX, ICONIC, LATE_NIGHT, KIDS, CAPS
 
 
 def build_scores(profile, over):
@@ -130,6 +130,39 @@ def main():
     print(f"深夜: 朝まで(5) {ln5} 駅 / 終電後も開いている(4) {ln4} 駅")
     for n in set(LATE_NIGHT) - {s["name"] for s in data}:
         unmatched.append(f"LATE_NIGHT の {n}")
+
+    # ⑤.7 子ども連れ適性(kids)。KIDS に無い駅は 3（＝絞り込みでは残らない）。
+    #      ただし pr=3 は数が多く個別に調べきれないので、遊べる施設がはっきり
+    #      ある駅だけ 4 に上げる（公園だけの駅は遊具が無いことも多いので、
+    #      自然と外遊びの両方が揃っている場合に限る）。
+    kd = collections_Counter()
+    for st in data:
+        v = KIDS.get(st["name"])
+        if v is None:
+            sc = st["scores"]
+            # 「自然4＋外遊び4」で拾うと、田園や河川敷の駅が軒並み子ども向けに
+            # なってしまう（遊具も施設も無い）。遊べる施設がある駅だけに限る。
+            if st["searchPriority"] == 3 and sc.get("entertainment", 0) >= 4:
+                v = 4
+            else:
+                v = 3
+        st["scores"]["kids"] = v
+        kd[v] += 1
+    print("子ども連れ適性: " + " / ".join(f"{k}:{kd[k]}駅" for k in sorted(kd, reverse=True)))
+    for n in set(KIDS) - {s["name"] for s in data}:
+        unmatched.append(f"KIDS の {n}")
+
+    # ⑤.8 スコアの上限。ウェブで確かめた実態に合わせて過大な値を抑える。
+    #      FIVES/FOURS の較正より後に置くことで、ホワイトリストの底上げも上書きする。
+    capped = 0
+    for st in data:
+        for mood, hi in CAPS.get(st["name"], {}).items():
+            if st["scores"].get(mood, 0) > hi:
+                st["scores"][mood] = hi
+                capped += 1
+    print(f"上限を適用: {capped} 項目")
+    for n in set(CAPS) - {s["name"] for s in data}:
+        unmatched.append(f"CAPS の {n}")
 
     # ⑥ 王道度(iconic)を付与。未指定は種別から決める。
     #    「定番だけ」で一様抽選になり、渋谷と高幡不動が同確率になる問題への対処。
