@@ -42,7 +42,8 @@ function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a
 
 const b = await chromium.launch({ executablePath:'/opt/pw-browsers/chromium', args:['--no-sandbox'] });
 
-for (let run = 0; run < N; run++) {
+const START = parseInt(process.env.FUZZ_START || '0', 10);
+for (let run = START; run < START + N; run++) {
   const seed = 1000 + run;
   const rnd = mulberry(seed);
   const pick = (a) => a[Math.floor(rnd()*a.length)];
@@ -62,6 +63,9 @@ for (let run = 0; run < N; run++) {
   const tapBtn = async (re, opt={}) => {
     const l = p.getByRole('button', { name: re }).first();
     if (await l.count() === 0) return false;
+    // disabled なボタンが押せないのは仕様。押せなかったことだけ返し、
+    // それが問題かどうかは呼び出し側で判断する。
+    if (await l.isDisabled().catch(() => false)) return false;
     try { await l.click({ timeout: 3000 }); await p.waitForTimeout(opt.wait || 250); return true; }
     catch (e) { add('クリックできない', `${re} が押せない: ${String(e.message).split('\n')[0].slice(0,70)}`, seed); return false; }
   };
@@ -152,8 +156,14 @@ for (let run = 0; run < N; run++) {
     if (!okSearch) {
       const t = await T();
       const m = t.match(/候補\s*([0-9]+)\s*件/);
-      const c = m ? m[1] : '?';
-      if (c !== '0') add('行き止まり', `候補が${c}件あるのに「候補を出す」が押せない`, seed);
+      // 候補0件でボタンが無効なのは仕様。ゆるめる案内が出ているかだけ見る。
+      // ("00" のように桁が重なって取れることがあるので数値で判定する)
+      const c = m ? parseInt(m[1], 10) : NaN;
+      if (c === 0) {
+        if (!/条件に合う場所がありません/.test(t)) add('行き止まり', '候補0件なのに案内が無い', seed);
+      } else {
+        add('行き止まり', `候補が${m ? m[1] : '?'}件あるのに「候補を出す」が押せない`, seed);
+      }
     } else {
       await p.waitForFunction(() => /から引いた|候補がありません/.test(document.body.innerText),
                               { timeout: 12000 }).catch(() => add('固まる','抽選演出から候補一覧に進まない', seed));
