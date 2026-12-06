@@ -1605,7 +1605,15 @@ function App() {
   }, [ready, stations]);
 
   // 保存
-  const persist = (next) => { setStations(next); saveStations(next); };
+  // next は配列でも「いまの配列を受け取って新しい配列を返す関数」でもよい。
+  // ログインを挟む操作は実行が後回しになるので、古い配列を元に書き換えると
+  // その間に入った更新（クラウドからの復元など）を巻き戻してしまう。
+  // 関数形式で渡せば、必ず最新の状態を元に更新できる。
+  const persist = (next) => setStations((cur) => {
+    const v = typeof next === "function" ? next(cur) : next;
+    saveStations(v);
+    return v;
+  });
   const saveBases = (arr) => {
     const clean = arr.filter(Boolean);
     setCookie(BASE_COOKIE, clean.join(","), 365); // 出発駅を Cookie に保存（1年）
@@ -1906,9 +1914,8 @@ function App() {
         setStations((cur) => {
           const next = cur.map((s) => {
             const e = summary[s.id];
-            return e
-              ? { ...s, visited: true, visitCount: e.count, lastVisit: e.lastVisit }
-              : { ...s, visited: false, visitCount: 0, lastVisit: null };
+            if (!e || e.count <= (s.visitCount || 0)) return s;
+            return { ...s, visited: true, visitCount: e.count, lastVisit: e.lastVisit || s.lastVisit };
           });
           saveStations(next);
           return next;
@@ -1938,11 +1945,10 @@ function App() {
   };
 
   const recordVisit = (st) => {
-    const next = stations.map((x) =>
-      x.id === st.id ? { ...x, visited: true, visitCount: x.visitCount + 1, lastVisit: new Date().toISOString().slice(0, 10) } : x
-    );
-    persist(next);
-    setChosen((c) => (c && c.id === st.id ? next.find((n) => n.id === st.id) : c));
+    const today = new Date().toISOString().slice(0, 10);
+    const bump = (x) => ({ ...x, visited: true, visitCount: (x.visitCount || 0) + 1, lastVisit: today });
+    persist((cur) => cur.map((x) => (x.id === st.id ? bump(x) : x)));
+    setChosen((c) => (c && c.id === st.id ? bump(c) : c));
   };
 
   if (!ready) {
@@ -2516,7 +2522,8 @@ function App() {
           <VisitControl
             station={chosen}
             recorded={lastRecordedId === chosen.id}
-            onRecorded={() => requireAccount(() => { recordVisit(chosen); setLastRecordedId(chosen.id); })}
+            requireAccount={requireAccount}
+            onRecorded={() => { recordVisit(chosen); setLastRecordedId(chosen.id); }}
           />
           <div style={{ height: 12 }} />
           <Btn kind="dark" onClick={shareResult}>
@@ -2594,7 +2601,7 @@ function App() {
    window.SupaHistory は supabase-client.js が定義。
    未設定/接続不可でもアプリ本体は通常動作（graceful degradation）。
    ============================================================ */
-function VisitControl({ station, onRecorded, recorded }) {
+function VisitControl({ station, onRecorded, recorded, requireAccount }) {
   const [enabled, setEnabled] = useState(false);
   const [count, setCount] = useState(null); // null=不明/読み込み中
   const [saving, setSaving] = useState(false);
@@ -2622,26 +2629,46 @@ function VisitControl({ station, onRecorded, recorded }) {
     return () => { alive = false; };
   }, [station.id]);
 
-  const onGo = async () => {
+  // ログインして user_id が変わると回数も変わるので取り直す
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const SH = typeof window !== "undefined" ? window.SupaHistory : null;
+      if (!SH || !enabled) return;
+      try { const c = await SH.getVisitCount(station.id); if (alive) setCount(c); } catch (e) { /* 表示はそのまま */ }
+    })();
+    return () => { alive = false; };
+  }, [enabled]);
+
+  // 先にログイン（または「あとで」）を済ませてから書き込む。
+  // 逆にすると、ログイン前の匿名アカウントに記録が入ってしまい、
+  // ログインした途端その記録が見えなくなる。
+  const onGo = () => {
     if (saving || done) return;    // 連打・二重登録を防止
-    setSaving(true); setToast("");
-    const SH = typeof window !== "undefined" ? window.SupaHistory : null;
-    try {
-      if (enabled && SH) {
-        await SH.addVisit(station.id);
-        setCount((c) => (c == null ? 1 : c + 1)); // 表示回数を即時+1
-        if (onRecorded) onRecorded();
-        if (typeof window !== "undefined" && window.Sfx) window.Sfx.win();
-        setToast("ココイク！ 記録しました（＋1）");
-      } else {
-        if (onRecorded) onRecorded();  // ローカルのみ更新
-        setToast("この端末内にのみ記録しました（＋1・クラウド未接続）");
+    requireAccount(async () => {
+      setSaving(true); setToast("");
+      const SH = typeof window !== "undefined" ? window.SupaHistory : null;
+      let ok = false;
+      try { ok = !!SH && (await SH.ready()); } catch (e) { ok = false; }
+      setEnabled(ok);
+      try {
+        if (ok) {
+          await SH.addVisit(station.id);
+          try { setCount(await SH.getVisitCount(station.id)); }
+          catch (e) { setCount((c) => (c == null ? 1 : c + 1)); }
+          if (onRecorded) onRecorded();
+          if (typeof window !== "undefined" && window.Sfx) window.Sfx.win();
+          setToast("ココイク！ 記録しました（＋1）");
+        } else {
+          if (onRecorded) onRecorded();  // ローカルのみ更新
+          setToast("この端末内にのみ記録しました（＋1・クラウド未接続）");
+        }
+      } catch (e) {
+        setToast("記録に失敗しました。もう一度お試しください。");
+      } finally {
+        setSaving(false);
       }
-    } catch (e) {
-      setToast("記録に失敗しました。もう一度お試しください。");
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   return (
@@ -3005,17 +3032,18 @@ function Manage({ stations, onChange, chosenHistory, lastRecordedId, onClearReco
   // ＋1：ローカル即時更新＋Supabaseへ1レコード追加
   const addOne = (st) => requireAccount(() => addOneNow(st));
   const addOneNow = async (st) => {
-    onChange(stations.map((x) => x.id === st.id
-      ? { ...x, visited: true, visitCount: x.visitCount + 1, lastVisit: today } : x));
+    onChange((cur) => cur.map((x) => (x.id === st.id
+      ? { ...x, visited: true, visitCount: (x.visitCount || 0) + 1, lastVisit: today } : x)));
     const SH = typeof window !== "undefined" ? window.SupaHistory : null;
     if (SH) { try { if (await SH.ready()) await SH.addVisit(st.id); } catch (e) { /* ローカルのみ */ } }
   };
   // −1：ローカルを1減らし、Supabaseの最新1件を削除
   const removeOne = async (st) => {
-    const cur = stations.find((x) => x.id === st.id);
-    const nextCount = Math.max(0, (cur ? cur.visitCount : 0) - 1);
-    onChange(stations.map((x) => x.id === st.id
-      ? { ...x, visitCount: nextCount, visited: nextCount > 0, lastVisit: nextCount > 0 ? x.lastVisit : null } : x));
+    onChange((cur) => cur.map((x) => {
+      if (x.id !== st.id) return x;
+      const n = Math.max(0, (x.visitCount || 0) - 1);
+      return { ...x, visitCount: n, visited: n > 0, lastVisit: n > 0 ? x.lastVisit : null };
+    }));
     if (lastRecordedId === st.id && onClearRecorded) onClearRecorded(); // 取り消したら重複ガード解除
     const SH = typeof window !== "undefined" ? window.SupaHistory : null;
     if (SH) { try { if (await SH.ready()) await SH.removeOneVisit(st.id); } catch (e) { /* ローカルのみ */ } }
@@ -3145,9 +3173,12 @@ function TextField({ label, value, onChange, type = "text" }) {
     </label>
   );
 }
+// zIndex は「ココイッタ登録」の全画面モーダル(60)より上にする。
+// 下にすると、登録画面から＋1したときのログイン用シートが裏に隠れ、
+// 押しても何も起きないように見える。
 const modalWrap = {
   position: "fixed", inset: 0, background: "rgba(23,38,58,.5)", display: "flex",
-  alignItems: "flex-end", justifyContent: "center", zIndex: 50, padding: 12,
+  alignItems: "flex-end", justifyContent: "center", zIndex: 70, padding: 12,
 };
 const modalCard = {
   background: C.paper, borderRadius: 20, padding: 20, width: "100%", maxWidth: 440,
