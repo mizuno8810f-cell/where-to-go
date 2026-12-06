@@ -83,6 +83,20 @@ for (let run = 0; run < N; run++) {
 
     await tapBtn(/はじめる/, { wait: 400 });
 
+    // 初回は出発駅を聞かれる
+    if (/最寄り駅を教えてください/.test(await T())) {
+      if (rnd() < 0.8) {
+        const inp = p.locator('input[placeholder*="出発駅をさがす"]').first();
+        await inp.fill(pick(HOMES)); await p.waitForTimeout(500);
+        const rows = p.locator('button').filter({ hasText: /東京|神奈川|埼玉|千葉/ });
+        if (await rows.count()) await rows.first().click().catch(()=>{});
+        await p.waitForTimeout(500);
+      } else {
+        await tapBtn(/あとで決める/, { wait: 400 });
+      }
+      if (!/STEP 01/.test(await T())) add('行き止まり', '出発駅を選んでも条件画面に進まない', seed);
+    }
+
     // 出発駅を変える
     if (rnd() < 0.7) {
       await tapBtn(/変更/);
@@ -137,7 +151,9 @@ for (let run = 0; run < N; run++) {
     const okSearch = await tapBtn(/この条件で候補を出す/, { wait: 600 });
     if (!okSearch) {
       const t = await T();
-      if (!/候補\s*0/.test(t)) add('行き止まり', '条件画面から先に進むボタンが押せない', seed);
+      const m = t.match(/候補\s*([0-9]+)\s*件/);
+      const c = m ? m[1] : '?';
+      if (c !== '0') add('行き止まり', `候補が${c}件あるのに「候補を出す」が押せない`, seed);
     } else {
       await p.waitForFunction(() => /から引いた|候補がありません/.test(document.body.innerText),
                               { timeout: 12000 }).catch(() => add('固まる','抽選演出から候補一覧に進まない', seed));
@@ -157,7 +173,10 @@ for (let run = 0; run < N; run++) {
         const t3 = await T();
         const allHidden = /全部外しています/.test(t3);
         const decided = await tapBtn(/決める/, { wait: 600 });
-        if (!decided && !allHidden) add('行き止まり', '候補画面から「決める」が押せない', seed);
+        if (!decided && !allHidden) {
+          const left = (await T()).match(/のこり\s*([0-9]+)\s*件/);
+          add('行き止まり', `のこり${left ? left[1] : '?'}件あるのに「決める」が押せない`, seed);
+        }
         if (decided) {
           await p.waitForFunction(() => /今日はここへ/.test(document.body.innerText), { timeout: 16000 })
                  .catch(() => add('固まる','ルーレットから結果画面に進まない', seed));
@@ -195,20 +214,27 @@ for (let run = 0; run < N; run++) {
       }
     }
 
+    // 抽選中は数秒で自然に終わる。終わるのを待ってから戻れるかを見る。
+    await p.waitForFunction(() => !/抽選中/.test(document.body.innerText), { timeout: 15000 })
+           .catch(() => add('固まる', '抽選中のまま15秒たっても終わらない', seed));
+
     // 戻れるか（どの画面からでもホームに帰れること）
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 8; i++) {
       const t = await T();
       if (/WHERE TO GO/.test(t)) break;
       const moved = await p.evaluate(() => {
         const bar = [...document.querySelectorAll('div')].find(el =>
           getComputedStyle(el).position === 'fixed' && el.getBoundingClientRect().bottom >= innerHeight - 2);
         const btn = bar && bar.querySelector('button');
-        if (btn) { btn.click(); return true; } return false;
+        if (btn) { btn.click(); return 'bar'; }
+        const home = document.querySelector('button[aria-label="ホームへ"]');
+        if (home) { home.click(); return 'header'; }
+        return false;
       });
-      if (!moved) { add('行き止まり', 'この画面に戻るボタンが無い: ' + (await T()).slice(0,40).replace(/\s+/g,' '), seed); break; }
-      await p.waitForTimeout(500);
+      if (!moved) { add('行き止まり', 'この画面に戻る手段が無い: ' + (await T()).slice(0,40).replace(/\s+/g,' '), seed); break; }
+      await p.waitForTimeout(600);
     }
-    if (!/WHERE TO GO/.test(await T())) add('行き止まり', '6回戻ってもホームに帰れない', seed);
+    if (!/WHERE TO GO/.test(await T())) add('行き止まり', '8回戻ってもホームに帰れない: ' + (await T()).slice(0,40).replace(/\s+/g,' '), seed);
 
     // 横スクロールが出ていないか
     const ov = await p.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);

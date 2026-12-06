@@ -1487,7 +1487,7 @@ function StatsScreen() {
 function App() {
   const [stations, setStations] = useState(DEFAULT_STATIONS);
   const [ready, setReady] = useState(false);
-  const [screen, setScreen] = useState("home"); // home step1 pick10 reveal final manage stats
+  const [screen, setScreen] = useState("home"); // home askbase step1 pick10 reveal final manage stats
   const [hf, setHf] = useState({ ...DEFAULT_HF, timeRanges: {} });
   const [fromShare, setFromShare] = useState(false); // 共有リンクで開いた結果を閲覧中か（他人の条件を見せない対策）
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1795,13 +1795,20 @@ function App() {
   };
 
   // Cookie から出発駅を復元して配列で返す（無ければ既定）
+  // 一度も出発駅を決めていない＝初回。既定の新宿のまま結果を出すと、
+  // 新宿から遠い人には的外れな提案になり、そこで見限られてしまう。
+  const hasSavedBase = () => !!(getCookie(BASE_COOKIE) || LS.get("wheretogo:base:v1"));
   const basesFromCookie = () => {
     const c = getCookie(BASE_COOKIE) || LS.get("wheretogo:base:v1");
     const arr = c ? c.split(",").map((x) => x.trim()).filter(Boolean) : [];
     return arr.length ? arr : [BASE_DEFAULT];
   };
-  // ホームの「はじめる」：Cookieの出発駅を復元してSTEP1へ（条件はデフォルト値）
-  const startConditions = () => { setBases(basesFromCookie()); setScreen("step1"); };
+  // ホームの「はじめる」：Cookieの出発駅を復元してSTEP1へ（条件はデフォルト値）。
+  // 初回だけ、先に出発駅を聞く。
+  const startConditions = () => {
+    setBases(basesFromCookie());
+    setScreen(hasSavedBase() ? "step1" : "askbase");
+  };
   // 共有結果を見ている人が「自分でも試す」：自分の条件（デフォルト＋自分のCookie出発駅）でSTEP1へ
   const startOwnConditions = () => { resetConditions(); setBases(basesFromCookie()); clearHash(); setScreen("step1"); };
 
@@ -1961,6 +1968,9 @@ function App() {
     if (screen === "home" || screen === "reveal") return null;
     const backTo = (fromShare && screen === "final") ? "home" : BACK_TO[screen];
     const backLabel = backTo === "home" ? "ホーム" : "もどる";
+    if (screen === "askbase") {
+      return { backTo, backLabel };
+    }
     if (screen === "step1") {
       return { backTo, backLabel, ctaLabel: "この条件で候補を出す →", ctaDisabled: count === 0, onCta: search10 };
     }
@@ -2197,6 +2207,34 @@ function App() {
               </div>
             </div>
           </div>
+        </Fade>
+      )}
+
+      {screen === "askbase" && (
+        <Fade key="askbase">
+          <StepHead n="00" title="どこから出かける？" sub="最寄り駅を教えてください。ここからの所要時間で行き先を探します。次からは聞きません。" />
+          <BasePicker
+            stations={stations}
+            baseId=""
+            alwaysOpen
+            onPick={(id) => { setBasesAndSave([id]); setScreen("step1"); }}
+          />
+          <div style={{ height: 14 }} />
+          <div style={{
+            background: C.paperCard, border: `1px solid ${C.line}`, borderRadius: 12,
+            padding: "11px 13px", fontFamily: SANS, fontSize: 12.5, color: C.inkSoft, lineHeight: 1.7,
+          }}>
+            よく使う駅を1つ選んでおくと、次からはすぐ候補が出ます。<br />
+            あとから「条件」の画面でいつでも変えられますし、出発駅を足すこともできます。
+          </div>
+          <div style={{ height: 14 }} />
+          <button
+            onClick={() => { if (window.Sfx) { window.Sfx.unlock(); window.Sfx.tap(); } setScreen("step1"); }}
+            style={{
+              width: "100%", background: "none", border: "none", cursor: "pointer",
+              fontFamily: SANS, fontSize: 13, color: C.muted, textDecoration: "underline", padding: "6px",
+            }}
+          >あとで決める（いまは新宿から探す）</button>
         </Fade>
       )}
 
@@ -2852,6 +2890,7 @@ const STATS_HASH = "stats";
 /* パンくずリスト（途中の項目をタップでその画面へ戻れる） */
 const CRUMBS = {
   home: [["ホーム", "home"]],
+  askbase: [["ホーム", "home"], ["出発駅", "askbase"]],
   step1: [["ホーム", "home"], ["条件", "step1"]],
   pick10: [["ホーム", "home"], ["条件", "step1"], ["候補", "pick10"]],
   reveal: [["ホーム", "home"], ["条件", "step1"], ["候補", "pick10"], ["結果", "final"]],
@@ -2861,6 +2900,7 @@ const CRUMBS = {
 };
 // 「もどる」の行き先。パンくずの1つ手前と同じ考え方。
 const BACK_TO = {
+  askbase: "home",
   step1: "home",
   pick10: "step1",
   final: "pick10",
@@ -2976,7 +3016,7 @@ function MenuItem({ icon, title, desc, onClick }) {
 /* ============================================================
    駅管理
    ============================================================ */
-function BasePicker({ stations, baseId, onPick, index }) {
+function BasePicker({ stations, baseId, onPick, index, alwaysOpen }) {
   const cur = stations.find((s) => s.id === baseId);
   const [open, setOpen] = useState(!baseId); // 未選択なら最初から検索を開く
   const [q, setQ] = useState("");
@@ -2985,7 +3025,7 @@ function BasePicker({ stations, baseId, onPick, index }) {
     if (!query) return [];
     return stations.filter((s) => s.name.includes(query)).slice(0, 8);
   }, [stations, q]);
-  if (!open) {
+  if (!open && !alwaysOpen) {
     return (
       <button onClick={() => setOpen(true)} style={{
         width: "100%", textAlign: "left", background: C.paperCard, border: `1.5px solid ${cur ? C.line : C.signal}`,
@@ -3015,7 +3055,9 @@ function BasePicker({ stations, baseId, onPick, index }) {
           <div style={{ fontFamily: SANS, fontSize: 13, color: C.muted, padding: "6px 2px" }}>見つかりません</div>
         )}
       </div>
-      <button onClick={() => { setOpen(false); setQ(""); }} style={{ marginTop: 8, background: "none", border: "none", color: C.muted, fontFamily: SANS, fontSize: 13, cursor: "pointer" }}>閉じる</button>
+      {!alwaysOpen && (
+        <button onClick={() => { setOpen(false); setQ(""); }} style={{ marginTop: 8, background: "none", border: "none", color: C.muted, fontFamily: SANS, fontSize: 13, cursor: "pointer" }}>閉じる</button>
+      )}
     </div>
   );
 }
