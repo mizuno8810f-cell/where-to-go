@@ -2145,16 +2145,20 @@ function App() {
       };
     }
     if (screen === "listall") {
-      // 絞りに1件も合わないとき「この0件から決める」では何が起きているか分からない。
-      // 絞りのせいなのか、全部捨てたのかが分かる文にする。
-      const emptyByFilter = listView.length === 0 && listPool.length > 0;
+      // 進めない状態のときは、押せないボタンを置いて行き止まりにするのではなく、
+      // そこから抜け出す操作そのものをボタンにする。
+      if (listView.length === 0) {
+        const byFilter = listPool.length > 0;   // 絞りのせいか、全部捨てたのか
+        return {
+          backTo: "step1", backLabel: "条件へ",
+          ctaLabel: byFilter ? "絞りをクリアする" : count === 0 ? "条件を見直す" : "絞り込みを戻す",
+          onCta: byFilter ? () => { setListQ(""); setListArea("all"); }
+            : count === 0 ? () => setScreen("step1") : resetList,
+        };
+      }
       return {
         backTo: "step1", backLabel: "条件へ",
-        ...(emptyByFilter ? { subLabel: "絞りをクリア", onSub: () => { setListQ(""); setListArea("all"); } } : {}),
-        ctaLabel: emptyByFilter ? "絞りに合う駅がありません"
-          : listView.length === 0 ? "のこりがありません"
-            : `この${listView.length}件から決める →`,
-        ctaDisabled: listView.length === 0,
+        ctaLabel: `この${listView.length}件から決める →`,
         onCta: () => pickFrom(listView, "list"),
       };
     }
