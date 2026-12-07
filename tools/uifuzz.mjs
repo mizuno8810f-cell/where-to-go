@@ -174,15 +174,26 @@ for (let run = START; run < START + N; run++) {
       if (/のこり\s*0\s*件/.test(t0) && !/絞り込みを戻す/.test(t0)) {
         add('行き止まり', '全部捨てたのに戻す手段が無い', seed);
       }
-      // 全件が0件まで削られていると「決める」は無効。それは仕様。
-      viaList = await tapBtn(/件から決める/, { wait: 800 });
-      if (!viaList && !/のこり\s*0\s*件/.test(await T())) {
-        add('行き止まり', '一覧に駅が残っているのに「決める」が押せない', seed);
+      // 「決める」が無効になるのは (a) 全部捨てた (b) 絞りに1件も合わない の2つ。
+      // どちらも画面に戻る手段があるので仕様。それ以外なら行き止まり。
+      const advanced = await tapBtn(/件から決める/, { wait: 800 });
+      if (!advanced) {
+        const t1 = await T();
+        const ok = /のこり\s*0\s*件/.test(t1)
+          || /この絞りに合う駅がありません/.test(t1)
+          || /全部捨ててしまいました/.test(t1)
+          || /条件に合う駅がありません/.test(t1);
+        if (!ok) add('行き止まり', '一覧に駅が残っているのに「決める」が押せない', seed);
+        viaList = 'stuck';   // 一覧に留まった。ランダム抽選の判定は走らせない。
       }
     }
-    // 一覧ルートで既に候補画面へ進んでいれば、ランダム抽選の判定は飛ばす
-    const okSearch = viaList || await tapBtn(/ランダムに10件/, { wait: 600 });
-    if (!okSearch) {
+    // 一覧ルートを通ったら、ランダム抽選の判定は走らせない（画面が違う）
+    const okSearch = viaList === true ? true
+      : viaList === 'stuck' ? null
+        : await tapBtn(/ランダムに10件/, { wait: 600 });
+    if (okSearch === null) {
+      // 一覧に留まったまま。すぐ上で判定済みなので、ここでは何もしない。
+    } else if (!okSearch) {
       const t = await T();
       const m = t.match(/候補\s*([0-9]+)\s*件/);
       // 候補0件でボタンが無効なのは仕様。ゆるめる案内が出ているかだけ見る。

@@ -2145,9 +2145,16 @@ function App() {
       };
     }
     if (screen === "listall") {
+      // 絞りに1件も合わないとき「この0件から決める」では何が起きているか分からない。
+      // 絞りのせいなのか、全部捨てたのかが分かる文にする。
+      const emptyByFilter = listView.length === 0 && listPool.length > 0;
       return {
         backTo: "step1", backLabel: "条件へ",
-        ctaLabel: `この${listView.length}件から決める →`, ctaDisabled: listView.length === 0,
+        ...(emptyByFilter ? { subLabel: "絞りをクリア", onSub: () => { setListQ(""); setListArea("all"); } } : {}),
+        ctaLabel: emptyByFilter ? "絞りに合う駅がありません"
+          : listView.length === 0 ? "のこりがありません"
+            : `この${listView.length}件から決める →`,
+        ctaDisabled: listView.length === 0,
         onCta: () => pickFrom(listView, "list"),
       };
     }
