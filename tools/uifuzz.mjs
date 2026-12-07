@@ -153,7 +153,9 @@ for (let run = START; run < START + N; run++) {
     }
 
     // 3回に1回は「全件を見て自分で絞る」ルートを通す
+    let viaList = false;
     if (rnd() < 0.33 && await tapBtn(/件を全部見て、自分で絞る/, { wait: 800 })) {
+      viaList = true;
       for (const s of [/^近い順$/, /^遠い順$/, /王道順/, /メインの強さ順/, /駅名順/]) {
         if (rnd() < 0.5) await tapBtn(s, { wait: 300 });
       }
@@ -172,9 +174,14 @@ for (let run = START; run < START + N; run++) {
       if (/のこり\s*0\s*件/.test(t0) && !/絞り込みを戻す/.test(t0)) {
         add('行き止まり', '全部捨てたのに戻す手段が無い', seed);
       }
-      await tapBtn(/件から決める/, { wait: 800 });
+      // 全件が0件まで削られていると「決める」は無効。それは仕様。
+      viaList = await tapBtn(/件から決める/, { wait: 800 });
+      if (!viaList && !/のこり\s*0\s*件/.test(await T())) {
+        add('行き止まり', '一覧に駅が残っているのに「決める」が押せない', seed);
+      }
     }
-    const okSearch = await tapBtn(/ランダムに10件|件から決める/, { wait: 600 });
+    // 一覧ルートで既に候補画面へ進んでいれば、ランダム抽選の判定は飛ばす
+    const okSearch = viaList || await tapBtn(/ランダムに10件/, { wait: 600 });
     if (!okSearch) {
       const t = await T();
       const m = t.match(/候補\s*([0-9]+)\s*件/);
@@ -187,7 +194,7 @@ for (let run = START; run < START + N; run++) {
         add('行き止まり', `候補が${m ? m[1] : '?'}件あるのに「候補を出す」が押せない`, seed);
       }
     } else {
-      await p.waitForFunction(() => /から引いた|候補がありません/.test(document.body.innerText),
+      await p.waitForFunction(() => /から引いた|自分で絞った|自分でえらんだ|候補がありません/.test(document.body.innerText),
                               { timeout: 12000 }).catch(() => add('固まる','抽選演出から候補一覧に進まない', seed));
       const t2 = await T();
       if (/候補がありません/.test(t2)) {
@@ -199,7 +206,8 @@ for (let run = START; run < START + N; run++) {
         const toHide = rnd() < 0.12 ? ngN : Math.floor(rnd()*4);
         for (let i = 0; i < Math.min(toHide, ngN); i++) await ng.nth(i).click().catch(()=>{});
         await p.waitForTimeout(300);
-        if (rnd() < 0.3) { await tapBtn(/引き直す/, { wait: 500 });
+        // 引き直しはランダム抽選のときだけ出る。無い画面では空待ちしない。
+        if (rnd() < 0.3 && await tapBtn(/引き直す/, { wait: 500 })) {
           await p.waitForFunction(() => /から引いた/.test(document.body.innerText), { timeout: 12000 }).catch(()=>{}); }
 
         const t3 = await T();
