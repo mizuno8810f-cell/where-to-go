@@ -845,7 +845,7 @@ function Board({ count, note }) {
 }
 
 /* 候補カード */
-function StationCard({ st, index, dim, highlight, excludedMark, onToggleExclude, timeText, hops, times }) {
+function StationCard({ st, index, dim, highlight, excludedMark, onToggleExclude, excludeLabel, timeText, hops, times }) {
   const hasActions = !!onToggleExclude;
   const faded = dim || excludedMark;
   return (
@@ -927,7 +927,7 @@ function StationCard({ st, index, dim, highlight, excludedMark, onToggleExclude,
               background: excludedMark ? C.signal : C.paper,
               color: excludedMark ? "#fff" : C.danger,
               fontFamily: SANS, fontSize: 14, fontWeight: 700,
-            }}>{excludedMark ? "候補に戻す" : "ここは嫌だ"}</button>
+            }}>{excludedMark ? "候補に戻す" : (excludeLabel || "ここは嫌だ")}</button>
           )}
         </div>
       )}
@@ -1585,6 +1585,18 @@ function App() {
   const [shown, setShown] = useState([]);
   const [excluded, setExcluded] = useState([]);
   const [chosen, setChosen] = useState(null);
+  // 【全件一覧】自分で絞り込むルート。
+  //   listKeep … 一覧で「残す」と決めた駅のid（null＝条件に合う候補すべて）
+  //   listQ / listArea … 一覧内の絞り（表示を変えるだけ。押して初めて確定する）
+  //   listSort … 並び替え
+  const [listKeep, setListKeep] = useState(null);
+  const [listQ, setListQ] = useState("");
+  const [listArea, setListArea] = useState("all");
+  const [listSort, setListSort] = useState("time");
+  // 【駅を選んで決める】条件を使わず、自分たちで並べた駅から1件に絞るモード
+  const [customIds, setCustomIds] = useState([]);
+  // いま「1件に絞る」画面に出ている集合の出どころ。見出しと戻り先が変わる。
+  const [pickSource, setPickSource] = useState("random"); // random | list | custom
   const [revealNames, setRevealNames] = useState([]);
   const [revealTarget, setRevealTarget] = useState("");
   const [lastRecordedId, setLastRecordedId] = useState(null); // 結果画面「ココイク」で+1済みの駅（重複+1防止）
@@ -1744,11 +1756,71 @@ function App() {
 
   const candidates = useMemo(() => {
     const filtered = applyHard(stations, hf, timeFilters, hardWishes, mainWish, companion);
+    // 出発駅そのものは行き先にならない（所要時間0分で一覧の先頭に出てしまう）。
+    // 同名の別路線も、出発駅と同じ街なので外す。
+    const homeNames = new Set(bases.filter(Boolean)
+      .map((b) => { const s = stations.find((x) => x.id === b); return s ? s.name : null; })
+      .filter(Boolean));
+    const away = filtered.filter((st) => !homeNames.has(st.name));
     // 同名駅（路線違い）は、一番早く着ける1件だけを候補に残す
-    return dedupeByName(filtered, (st) => { const m = maxTime(st); return m == null ? Infinity : m; });
-  }, [stations, hf, timeFilters, hardWishes, mainWish, companion]);
+    return dedupeByName(away, (st) => { const m = maxTime(st); return m == null ? Infinity : m; });
+  }, [stations, hf, timeFilters, hardWishes, mainWish, companion, bases]);
   const count = candidates.length;
   const hardWishKeyCount = Object.keys(hardWishes).length;
+
+  /* ---- 全件一覧（自分で絞り込むルート）--------------------------------
+     母集団は「条件に合う候補」。そこから一覧の絞り/並べ替えで表示を変え、
+     ボタンを押したときだけ母集団そのものを削る（listKeep）。
+     こうしないと、絞りを重ねがけできない。 */
+  const listPool = useMemo(() => {
+    if (!listKeep) return candidates;
+    const keep = new Set(listKeep);
+    return candidates.filter((s) => keep.has(s.id));
+  }, [candidates, listKeep]);
+
+  // 並べ替えの基準。「メインの強さ」は今日のメインで選んだ系統（未選択なら全系統）の最大値。
+  const mainBest = (st) => {
+    const picked = MAIN_GROUPS.filter((g) => mainWish[g.k]);
+    const use = picked.length ? picked : MAIN_GROUPS;
+    return Math.max(...use.map((g) => mainScore(st, g)));
+  };
+  const listView = useMemo(() => {
+    const q = listQ.trim();
+    const t = (s) => { const v = maxTime(s); return v == null ? Infinity : v; };
+    const hit = listPool.filter((s) => (
+      (listArea === "all" || s.area === listArea) &&
+      (!q || s.name.includes(q) || (s.dateFeature || "").includes(q))
+    ));
+    const cmp = {
+      time: (a, b) => t(a) - t(b) || a.name.localeCompare(b.name, "ja"),
+      far: (a, b) => t(b) - t(a) || a.name.localeCompare(b.name, "ja"),
+      iconic: (a, b) => (b.iconic || 0) - (a.iconic || 0) || t(a) - t(b),
+      main: (a, b) => mainBest(b) - mainBest(a) || t(a) - t(b),
+      name: (a, b) => a.name.localeCompare(b.name, "ja"),
+    }[listSort];
+    return cmp ? [...hit].sort(cmp) : hit;
+  }, [listPool, listQ, listArea, listSort, mainWish, timeMaps, bases]);
+  // 絞りが効いていて、押せば母集団を削れる状態か
+  const listFiltered = listView.length < listPool.length;
+
+  // 「いま表示している分だけ残す」＝フィルター外を捨てる
+  const keepFiltered = () => {
+    setListKeep(listView.map((s) => s.id));
+    setListQ(""); setListArea("all");
+  };
+  // 「この行より下を捨てる」＝並べた順の途中で切る
+  const cutBelow = (i) => {
+    setListKeep(listView.slice(0, i + 1).map((s) => s.id));
+    setListQ(""); setListArea("all");
+  };
+  const resetList = () => { setListKeep(null); setListQ(""); setListArea("all"); };
+
+  /* ---- 駅を選んで決める（カスタム）---- */
+  const customList = useMemo(
+    () => customIds.map((id) => stations.find((s) => s.id === id)).filter(Boolean),
+    [customIds, stations]);
+  const toggleCustom = (id) => setCustomIds((cur) => (
+    cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
 
   // 候補が少ない/0件のとき、「どの条件をどうゆるめると何件になるか」を計算して提案する。
   // 実際に効く順に並べ、押すとその条件に切り替わる。
@@ -1851,6 +1923,8 @@ function App() {
     setHf({ ...DEFAULT_HF, timeRanges: {} });
     setHardWishes({}); setCompanion(""); setMainWish({}); setBases([BASE_DEFAULT]);
     setShown([]); setExcluded([]); setChosen(null); setDrawing(false);
+    setListKeep(null); setListQ(""); setListArea("all"); setListSort("time");
+    setCustomIds([]); setPickSource("random");
     setMissionList(null); setMissionN(1);
     setLastRecordedId(null); setFromShare(false);
   };
@@ -1943,10 +2017,26 @@ function App() {
   // 【任意条件フェーズ/STEP3】タップのみ：重み付け用に選択/解除。
   const toggleExclude = (st) => setExcluded((cur) => (cur.includes(st.id) ? cur.filter((x) => x !== st.id) : [...cur, st.id]));
 
-  // ① 絶対条件で候補を出す → 10件を表示（「行ってない場所を優先」時は 0.7^行った回数 で重み付け）
+  // ① 絶対条件で候補を出す → 10件を表示（「行ってない場所を優先」時は 0.2^行った回数 で重み付け）
   const search10 = () => {
     setShown(sampleBy(candidates, 10, (s) => historyWeight(s, hf) * softWeight2(s, mainWish, companion)));
-    setExcluded([]); setChosen(null); setDrawing(motionOn); setScreen("pick10");
+    setExcluded([]); setChosen(null); setPickSource("random"); setDrawing(motionOn); setScreen("pick10");
+  };
+
+  // ランダムの10件以外のルート（全件一覧で絞った集合／自分で選んだ駅）から
+  // 「1件に絞る」画面へ。抽選演出は挟まない（自分で選んだものなので）。
+  const pickFrom = (pool, source) => {
+    if (!pool.length) return;
+    setShown(pool); setExcluded([]); setChosen(null);
+    setPickSource(source); setDrawing(false); setScreen("pick10");
+  };
+  // 全件一覧を開く。候補が変わっている可能性があるので絞りは初期化しない
+  // （listKeep は候補との積で効くため、条件を変えても壊れない）
+  const openList = () => { setListQ(""); setListArea("all"); setScreen("listall"); };
+  // 駅を選んで決めるモードを開く。出発駅は所要時間の表示に使うので復元する
+  const openCustom = () => {
+    setBases(basesFromCookie()); setMenuOpen(false); setSettingsOpen(false);
+    clearHash(); setScreen("custom");
   };
 
   // 今日の気分（任意条件フェーズ）画面へ
@@ -2040,19 +2130,40 @@ function App() {
   const remainingShown = shown.filter((s) => !excluded.includes(s.id)).length;
   const bar = (() => {
     if (screen === "home" || screen === "reveal") return null;
-    const backTo = (fromShare && screen === "final") ? "home" : BACK_TO[screen];
+    const backTo = (fromShare && screen === "final") ? "home"
+      : (screen === "pick10" ? PICK_BACK[pickSource] : BACK_TO[screen]);
     const backLabel = backTo === "home" ? "ホーム" : "もどる";
     if (screen === "askbase") {
       return { backTo, backLabel };
     }
     if (screen === "step1") {
-      return { backTo, backLabel, ctaLabel: "この条件で候補を出す →", ctaDisabled: count === 0, onCta: search10 };
+      return {
+        backTo, backLabel,
+        subLabel: "📋 全件", onSub: openList,
+        ctaLabel: "ランダムに10件 →", ctaDisabled: count === 0, onCta: search10,
+      };
+    }
+    if (screen === "listall") {
+      return {
+        backTo: "step1", backLabel: "条件へ",
+        ctaLabel: `この${listView.length}件から決める →`, ctaDisabled: listView.length === 0,
+        onCta: () => pickFrom(listView, "list"),
+      };
+    }
+    if (screen === "custom") {
+      return {
+        backTo, backLabel,
+        ctaLabel: customList.length < 2 ? "2駅以上えらんでください" : `この${customList.length}件から決める →`,
+        ctaDisabled: customList.length < 2,
+        onCta: () => pickFrom(customList, "custom"),
+      };
     }
     if (screen === "pick10" && drawing && shown.length > 0) return null;
     if (screen === "pick10" && shown.length > 0) {
       return {
         backTo, backLabel,
-        subLabel: "🔄 引き直す", onSub: reroll,
+        // 引き直しはランダム抽選のときだけ。自分で選んだ集合では意味がない。
+        ...(pickSource === "random" ? { subLabel: "🔄 引き直す", onSub: reroll } : {}),
         ctaLabel: "🎲 決める", ctaDisabled: remainingShown === 0, onCta: decideOne, ctaKind: "dark",
       };
     }
@@ -2086,7 +2197,7 @@ function App() {
             >☰</button>
           </div>
         </div>
-        {screen !== "home" && <Breadcrumb screen={screen} onNav={navTo} fromShare={fromShare} />}
+        {screen !== "home" && <Breadcrumb screen={screen} onNav={navTo} fromShare={fromShare} pickSource={pickSource} />}
       </div>
 
       {/* ハンバーガーメニュー */}
@@ -2273,6 +2384,12 @@ function App() {
             <div style={{ width: "100%", maxWidth: 340 }}>
               <Btn onClick={startConditions}>はじめる →</Btn>
               <div style={{ height: 20 }} />
+              <div style={{ height: 12 }} />
+              <Btn kind="ghost" onClick={openCustom}>🚉 駅を選んで決める →</Btn>
+              <p style={{ fontFamily: SANS, fontSize: 12, color: C.muted, textAlign: "center", margin: "6px 0 0", lineHeight: 1.6 }}>
+                候補が頭にあるときは、自分で駅を並べて<br />そこから1件に絞れます
+              </p>
+              <div style={{ height: 20 }} />
               <div style={{ borderTop: `1px solid ${C.line}`, paddingTop: 18 }}>
                 <Btn kind="ghost" onClick={() => setScreen("manage")}>📍 ココイッタ登録 →</Btn>
                 <p style={{ fontFamily: SANS, fontSize: 12, color: C.muted, textAlign: "center", margin: "6px 0 0" }}>
@@ -2318,6 +2435,20 @@ function App() {
           <div ref={boardRef}>
             <Board count={count} note={count === 0 ? "しぼりすぎかも" : count <= 6 ? "だいぶ絞れてきました" : null} />
           </div>
+          {count > 0 && (
+            <button
+              onClick={() => { if (window.Sfx) { window.Sfx.unlock(); window.Sfx.tap(); } openList(); }}
+              style={{
+                width: "100%", marginTop: 10, background: C.paperCard, border: `1.5px solid ${C.line}`,
+                borderRadius: 12, padding: "11px 14px", cursor: "pointer", textAlign: "left",
+                display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8,
+              }}>
+              <span style={{ fontFamily: SANS, fontSize: 13.5, fontWeight: 700, color: C.ink }}>
+                📋 {count}件を全部見て、自分で絞る
+              </span>
+              <span style={{ fontFamily: MONO, fontSize: 13, fontWeight: 800, color: C.signal, flex: "0 0 auto" }}>→</span>
+            </button>
+          )}
           <div style={{ height: 22 }} />
 
           <FieldLabel eyebrow="FROM" title="どこから出かける？" />
@@ -2564,6 +2695,141 @@ function App() {
         </Fade>
       )}
 
+      {/* 全件一覧：ランダム10件ではなく、自分で絞り込んで決めるルート。
+          絞り/並べ替えは「表示」を変えるだけで、ボタンを押したときに初めて母集団を削る。 */}
+      {screen === "listall" && (
+        <Fade key="listall">
+          <StepHead n="02" title="条件に合う全件"
+            sub="絞って並べ替えて、いらないものを捨てていけます。残った中から1件に決めます。" />
+
+          <div style={{
+            display: "flex", alignItems: "baseline", justifyContent: "space-between",
+            gap: 8, background: C.paperCard, border: `1px solid ${C.line}`,
+            borderRadius: 12, padding: "11px 14px", marginBottom: 14,
+          }}>
+            <span style={{ fontFamily: SANS, fontSize: 12.5, color: C.inkSoft }}>
+              のこり <b style={{ fontFamily: MONO, fontSize: 19, color: C.ink }}>{listPool.length}</b> 件
+              {listKeep && <span style={{ color: C.muted }}>（条件に合うのは {count} 件）</span>}
+            </span>
+            {listKeep && (
+              <button onClick={() => { if (window.Sfx) { window.Sfx.unlock(); window.Sfx.tap(); } resetList(); }}
+                style={{ flex: "0 0 auto", background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: SANS, fontSize: 12.5, fontWeight: 700, color: C.signal, textDecoration: "underline", textUnderlineOffset: 2 }}>
+                絞り込みを戻す
+              </button>
+            )}
+          </div>
+
+          <FieldLabel eyebrow="FILTER" title="絞る" />
+          <input value={listQ} onChange={(e) => setListQ(e.target.value)}
+            placeholder="駅名や特徴でさがす（例：公園）"
+            style={{ width: "100%", boxSizing: "border-box", padding: "11px 13px", borderRadius: 10, border: `1.5px solid ${C.line}`, background: "#fff", fontFamily: SANS, fontSize: 16, color: C.ink }} />
+          <div style={{ height: 10 }} />
+          <Row>
+            {[["all", "すべて"], ["東京", "東京"], ["神奈川", "神奈川"], ["埼玉", "埼玉"], ["千葉", "千葉"]].map(([k, label]) => (
+              <Chip key={k} active={listArea === k} onClick={() => setListArea(k)}>{label}</Chip>
+            ))}
+          </Row>
+          <button
+            onClick={() => { if (window.Sfx) { window.Sfx.unlock(); window.Sfx.minus(); } keepFiltered(); }}
+            disabled={!listFiltered}
+            style={{
+              width: "100%", marginTop: 10, borderRadius: 12, cursor: listFiltered ? "pointer" : "not-allowed",
+              background: listFiltered ? "#fff" : C.paperCard,
+              border: `1.5px solid ${listFiltered ? C.signal : C.line}`,
+              color: listFiltered ? C.ink : C.muted,
+              padding: "11px 13px", fontFamily: SANS, fontSize: 14, fontWeight: 700, textAlign: "left",
+              display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8,
+            }}>
+            <span>✂ この絞りに合う分だけ残す</span>
+            <span style={{ fontFamily: MONO, fontSize: 13, fontWeight: 800, color: listFiltered ? C.signal : C.muted, flex: "0 0 auto" }}>
+              {listPool.length} → {listView.length} 件
+            </span>
+          </button>
+          <div style={{ height: 20 }} />
+
+          <FieldLabel eyebrow="SORT" title="並べ替える" />
+          <Row>
+            {[["time", "近い順"], ["far", "遠い順"], ["iconic", "王道順"], ["main", "メインの強さ順"], ["name", "駅名順"]].map(([k, label]) => (
+              <Chip key={k} active={listSort === k} onClick={() => setListSort(k)}>{label}</Chip>
+            ))}
+          </Row>
+          <p style={{ fontFamily: SANS, fontSize: 11.5, color: C.muted, margin: "8px 2px 0", lineHeight: 1.6 }}>
+            並べたあと、各行の <b>「ここから下を捨てる」</b> を押すと、その行より下をまとめて外せます。
+          </p>
+          <div style={{ height: 18 }} />
+
+          <FieldLabel eyebrow="LIST" title={`${listView.length} 件`} />
+          {listView.length === 0 ? (
+            <div style={{ border: `2px dashed ${C.line}`, borderRadius: 16, padding: 20, background: C.paperCard, textAlign: "center" }}>
+              <p style={{ fontFamily: SANS, fontSize: 14.5, color: C.inkSoft, margin: "0 0 14px", lineHeight: 1.7 }}>
+                {listPool.length === 0
+                  ? "全部捨ててしまいました。「絞り込みを戻す」で元に戻せます。"
+                  : "この絞りに合う駅がありません。検索語やエリアを変えてください。"}
+              </p>
+              {listPool.length === 0
+                ? <Btn onClick={resetList}>絞り込みを戻す</Btn>
+                : <Btn kind="ghost" onClick={() => { setListQ(""); setListArea("all"); }}>絞りをクリア</Btn>}
+            </div>
+          ) : (
+            <div style={{ display: "grid", gap: 12 }}>
+              {listView.map((st, i) => (
+                <div key={st.id}>
+                  <StationCard
+                    st={st} index={i}
+                    timeText={hf.timeOn ? timeSummary(st) : null}
+                    hops={maxHops(st)}
+                    times={bases.filter(Boolean).length > 1 ? stTimes(st) : null}
+                  />
+                  {i < listView.length - 1 && (
+                    <button
+                      onClick={() => { if (window.Sfx) { window.Sfx.unlock(); window.Sfx.minus(); } cutBelow(i); }}
+                      style={{
+                        width: "100%", marginTop: 6, background: "none", border: `1px dashed ${C.line}`,
+                        borderRadius: 10, padding: "7px 10px", cursor: "pointer",
+                        fontFamily: SANS, fontSize: 12, fontWeight: 700, color: C.muted,
+                      }}>
+                      ✂ ここから下を捨てる（{listView.length - i - 1} 件）
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </Fade>
+      )}
+
+      {/* 駅を選んで決める：条件を使わず、自分たちで並べた駅から1件に絞るモード */}
+      {screen === "custom" && (
+        <Fade key="custom">
+          <StepHead n="01" title="駅を選んで決める"
+            sub="行きたい駅をいくつか挙げてください。そのあと「ここは嫌だ」で削って、最後の1件をルーレットで決めます。" />
+          <CustomPicker stations={stations} selectedIds={customIds} onToggle={toggleCustom} />
+          <div style={{ height: 18 }} />
+          <FieldLabel eyebrow="PICKED" title={`えらんだ ${customList.length} 件`} />
+          {customList.length === 0 ? (
+            <div style={{ border: `2px dashed ${C.line}`, borderRadius: 16, padding: 20, background: C.paperCard, textAlign: "center" }}>
+              <p style={{ fontFamily: SANS, fontSize: 14.5, color: C.inkSoft, margin: 0, lineHeight: 1.7 }}>
+                上の検索から駅を足してください。<br />2駅以上えらぶと、次に進めます。
+              </p>
+            </div>
+          ) : (
+            <div style={{ display: "grid", gap: 12 }}>
+              {customList.map((st, i) => (
+                <StationCard
+                  key={st.id} st={st} index={i}
+                  timeText={timeSummary(st)}
+                  hops={maxHops(st)}
+                  times={bases.filter(Boolean).length > 1 ? stTimes(st) : null}
+                  excludedMark={false}
+                  onToggleExclude={() => toggleCustom(st.id)}
+                  excludeLabel="このリストから外す"
+                />
+              ))}
+            </div>
+          )}
+        </Fade>
+      )}
+
       {screen === "pick10" && (() => {
         const remaining = shown.filter((s) => !excluded.includes(s.id)).length;
         if (drawing && shown.length > 0) {
@@ -2584,13 +2850,19 @@ function App() {
         }
         return (
         <Fade key="pick10">
-          <StepHead n="02" title="今日の候補" sub="気が乗らない所は「ここは嫌だ」で外せます。ピンとこなければ「引き直す」で別の10件に。「1つに決める」でルーレットが回ります。" />
+          <StepHead n={pickSource === "custom" ? "02" : "03"}
+            title={pickSource === "custom" ? "えらんだ駅" : pickSource === "list" ? "絞った候補" : "今日の候補"}
+            sub={pickSource === "random"
+              ? "気が乗らない所は「ここは嫌だ」で外せます。ピンとこなければ「引き直す」で別の10件に。「決める」でルーレットが回ります。"
+              : "気が乗らない所は「ここは嫌だ」で外せます。のこった中から「決める」でルーレットが回ります。"} />
           {shown.length === 0 ? (
             <div style={{ border: `2px dashed ${C.line}`, borderRadius: 16, padding: 20, background: C.paperCard, textAlign: "center" }}>
               <p style={{ fontFamily: SANS, fontSize: 15, color: C.inkSoft, margin: "0 0 14px" }}>
                 候補がありません。条件をゆるめてください。
               </p>
-              <Btn onClick={() => setScreen("step1")}>条件を見直す</Btn>
+              <Btn onClick={() => setScreen(PICK_BACK[pickSource] || "step1")}>
+                {pickSource === "custom" ? "駅をえらび直す" : pickSource === "list" ? "一覧に戻る" : "条件を見直す"}
+              </Btn>
             </div>
           ) : (
             <>
@@ -2599,7 +2871,13 @@ function App() {
                 gap: 8, marginBottom: 8,
               }}>
                 <span style={{ fontFamily: SANS, fontSize: 12.5, color: C.inkSoft }}>
-                  条件に合う <b style={{ fontFamily: MONO, color: C.ink }}>{count}</b> 件から引いた <b style={{ fontFamily: MONO, color: C.signal }}>{shown.length}</b> 件
+                  {pickSource === "random" ? (
+                    <>条件に合う <b style={{ fontFamily: MONO, color: C.ink }}>{count}</b> 件から引いた <b style={{ fontFamily: MONO, color: C.signal }}>{shown.length}</b> 件</>
+                  ) : pickSource === "list" ? (
+                    <>自分で絞った <b style={{ fontFamily: MONO, color: C.signal }}>{shown.length}</b> 件</>
+                  ) : (
+                    <>自分でえらんだ <b style={{ fontFamily: MONO, color: C.signal }}>{shown.length}</b> 件</>
+                  )}
                 </span>
                 <span style={{ fontFamily: MONO, fontSize: 12, color: C.muted, whiteSpace: "nowrap" }}>のこり {remaining} 件</span>
               </div>
@@ -2614,7 +2892,7 @@ function App() {
               </div>
               <div style={{ display: "grid", gap: 12 }}>
                 {shown.map((st, i) => (
-                  <div key={st.id} className="deal" style={{ animationDelay: `${i * 70}ms` }}>
+                  <div key={st.id} className="deal" style={{ animationDelay: `${Math.min(i, 9) * 70}ms` }}>
                     <StationCard
                       st={st} index={i}
                       timeText={hf.timeOn ? timeSummary(st) : null}
@@ -3035,21 +3313,33 @@ const CRUMBS = {
   home: [["ホーム", "home"]],
   askbase: [["ホーム", "home"], ["出発駅", "askbase"]],
   step1: [["ホーム", "home"], ["条件", "step1"]],
+  listall: [["ホーム", "home"], ["条件", "step1"], ["全件", "listall"]],
+  custom: [["ホーム", "home"], ["駅を選ぶ", "custom"]],
   pick10: [["ホーム", "home"], ["条件", "step1"], ["候補", "pick10"]],
   reveal: [["ホーム", "home"], ["条件", "step1"], ["候補", "pick10"], ["結果", "final"]],
   final: [["ホーム", "home"], ["条件", "step1"], ["候補", "pick10"], ["結果", "final"]],
   manage: [["ホーム", "home"], ["ココイッタ", "manage"]],
   stats: [["ホーム", "home"], ["統計", "stats"]],
 };
+// 「1件に絞る」画面に入ってきたルート別のパンくず。出どころへ戻せるようにする。
+const PICK_CRUMBS = {
+  random: [["ホーム", "home"], ["条件", "step1"], ["候補", "pick10"]],
+  list: [["ホーム", "home"], ["条件", "step1"], ["全件", "listall"], ["候補", "pick10"]],
+  custom: [["ホーム", "home"], ["駅を選ぶ", "custom"], ["候補", "pick10"]],
+};
 // 「もどる」の行き先。パンくずの1つ手前と同じ考え方。
 const BACK_TO = {
   askbase: "home",
   step1: "home",
+  listall: "step1",
+  custom: "home",
   pick10: "step1",
   final: "pick10",
   manage: "home",
   stats: "home",
 };
+// 「1件に絞る」画面からの戻り先は、入ってきたルートによって変わる。
+const PICK_BACK = { random: "step1", list: "listall", custom: "custom" };
 
 /* 画面下に固定する操作バー。
    ・左が「もどる」。1つ前の状態へ。今までは画面を最後まで
@@ -3109,11 +3399,14 @@ function ActionBar({ backTo, backLabel, onBack, subLabel, onSub, ctaLabel, ctaDi
   );
 }
 
-function Breadcrumb({ screen, onNav, fromShare }) {
+function Breadcrumb({ screen, onNav, fromShare, pickSource }) {
   // 共有結果を見ている人には、共有者の「条件」「候補」を見せない（ホーム › 結果 のみ）
   const items = (fromShare && (screen === "final" || screen === "reveal"))
     ? [["ホーム", "home"], ["結果", "final"]]
-    : (CRUMBS[screen] || [["ホーム", "home"]]);
+    : (screen === "pick10" ? (PICK_CRUMBS[pickSource] || CRUMBS.pick10)
+      : screen === "final" || screen === "reveal"
+        ? [...(PICK_CRUMBS[pickSource] || CRUMBS.pick10), ["結果", "final"]]
+        : (CRUMBS[screen] || [["ホーム", "home"]]));
   return (
     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4, marginTop: 10, fontFamily: MONO, fontSize: 11.5 }}>
       {items.map(([label, target], i) => {
@@ -3159,6 +3452,49 @@ function MenuItem({ icon, title, desc, onClick }) {
 /* ============================================================
    駅管理
    ============================================================ */
+/* 「駅を選んで決める」モードの駅えらび。
+   条件で絞らず全1515駅から探せる。すでに選んだ駅は押すと外れる。 */
+function CustomPicker({ stations, selectedIds, onToggle }) {
+  const [q, setQ] = useState("");
+  const matches = useMemo(() => {
+    const query = q.trim();
+    if (!query) return [];
+    return stations.filter((s) => s.name.includes(query) || (s.dateFeature || "").includes(query)).slice(0, 12);
+  }, [stations, q]);
+  return (
+    <div>
+      <FieldLabel eyebrow="SEARCH" title="駅をさがして足す" />
+      <input value={q} onChange={(e) => setQ(e.target.value)}
+        placeholder="駅名や特徴でさがす（例：吉祥寺、水族館）"
+        style={{ width: "100%", boxSizing: "border-box", padding: "11px 13px", borderRadius: 10, border: `1.5px solid ${C.line}`, background: "#fff", fontFamily: SANS, fontSize: 16, color: C.ink }} />
+      <div style={{ display: "grid", gap: 6, marginTop: 8 }}>
+        {matches.map((s) => {
+          const on = selectedIds.includes(s.id);
+          return (
+            <button key={s.id}
+              onClick={() => { if (window.Sfx) { window.Sfx.unlock(); if (on) window.Sfx.minus(); else window.Sfx.plus(); } onToggle(s.id); }}
+              style={{
+                textAlign: "left", background: on ? C.signal : "#fff",
+                border: `1.5px solid ${on ? C.signal : C.line}`, borderRadius: 10,
+                padding: "10px 12px", cursor: "pointer", fontFamily: SANS, fontSize: 15,
+                color: on ? "#fff" : C.ink, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8,
+              }}>
+              <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {s.name}
+                <span style={{ color: on ? "rgba(255,255,255,.7)" : C.muted, fontFamily: MONO, fontSize: 12, marginLeft: 6 }}>{s.area}</span>
+              </span>
+              <span style={{ flex: "0 0 auto", fontFamily: SANS, fontSize: 13, fontWeight: 800 }}>{on ? "えらんだ ✓" : "＋ 足す"}</span>
+            </button>
+          );
+        })}
+        {q.trim() && matches.length === 0 && (
+          <div style={{ fontFamily: SANS, fontSize: 13, color: C.muted, padding: "6px 2px" }}>見つかりません</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function BasePicker({ stations, baseId, onPick, index, alwaysOpen }) {
   const cur = stations.find((s) => s.id === baseId);
   const [open, setOpen] = useState(!baseId); // 未選択なら最初から検索を開く

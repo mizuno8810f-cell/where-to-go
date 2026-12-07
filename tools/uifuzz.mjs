@@ -152,7 +152,29 @@ for (let run = START; run < START + N; run++) {
       if (await hint.count()) { await hint.click().catch(()=>{}); await p.waitForTimeout(400); }
     }
 
-    const okSearch = await tapBtn(/この条件で候補を出す/, { wait: 600 });
+    // 3回に1回は「全件を見て自分で絞る」ルートを通す
+    if (rnd() < 0.33 && await tapBtn(/件を全部見て、自分で絞る/, { wait: 800 })) {
+      for (const s of [/^近い順$/, /^遠い順$/, /王道順/, /メインの強さ順/, /駅名順/]) {
+        if (rnd() < 0.5) await tapBtn(s, { wait: 300 });
+      }
+      for (const a of [/^東京$/, /^神奈川$/, /^埼玉$/, /^千葉$/]) {
+        if (rnd() < 0.3) await tapBtn(a, { wait: 300 });
+      }
+      if (rnd() < 0.5) await tapBtn(/この絞りに合う分だけ残す/, { wait: 500 });
+      if (rnd() < 0.5) {
+        const cuts = p.getByRole('button', { name: /ここから下を捨てる/ });
+        const n = await cuts.count();
+        if (n) await cuts.nth(Math.floor(rnd() * n)).click({ timeout: 3000 }).catch(() => {});
+        await p.waitForTimeout(500);
+      }
+      const t0 = await T();
+      if (!/条件に合う全件/.test(t0)) add('行き止まり', '全件一覧から勝手に抜けた', seed);
+      if (/のこり\s*0\s*件/.test(t0) && !/絞り込みを戻す/.test(t0)) {
+        add('行き止まり', '全部捨てたのに戻す手段が無い', seed);
+      }
+      await tapBtn(/件から決める/, { wait: 800 });
+    }
+    const okSearch = await tapBtn(/ランダムに10件|件から決める/, { wait: 600 });
     if (!okSearch) {
       const t = await T();
       const m = t.match(/候補\s*([0-9]+)\s*件/);
