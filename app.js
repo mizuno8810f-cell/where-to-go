@@ -470,6 +470,58 @@ function FacilityRow({ st, compact }) {
   );
 }
 
+/* 全件一覧用の1行表示。件数が多いので、外す判断に要るものだけを
+   1行に詰める（駅名・所要時間・ごはん/飲み/買い物/雨の可否）。 */
+function CompactRow({ st, index, timeText, ng, onToggleNg }) {
+  const hasFeature = !!(st.dateFeature || "").trim();
+  return (
+    <div style={{
+      display: "flex", alignItems: "center", gap: 9,
+      background: C.paperCard, border: `1.5px solid ${ng ? C.line : C.line}`,
+      borderRadius: 11, padding: "9px 10px 9px 11px",
+      opacity: ng ? 0.45 : 1, transition: "opacity .15s ease",
+    }}>
+      <span style={{ flex: "0 0 auto", fontFamily: MONO, fontSize: 10.5, color: C.muted, width: 22, textAlign: "right" }}>
+        {index + 1}
+      </span>
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: "flex", alignItems: "baseline", gap: 6, minWidth: 0 }}>
+          <b style={{
+            fontFamily: SANS, fontSize: 14.5, fontWeight: 800, color: C.ink,
+            minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+            textDecoration: ng ? "line-through" : "none",
+          }}>{st.name}</b>
+          {timeText && (
+            <span style={{ flex: "0 0 auto", fontFamily: MONO, fontSize: 11, color: C.signalDim, fontWeight: 700 }}>{timeText}</span>
+          )}
+        </span>
+        <span style={{ display: "flex", gap: 6, marginTop: 3, flexWrap: "wrap" }}>
+          {hasFeature ? FACILITY.map((f) => {
+            const ok = hasFacility(st, f);
+            return (
+              <span key={f.k} style={{
+                fontFamily: SANS, fontSize: 10, fontWeight: 700,
+                color: ok ? C.signalDim : C.muted, opacity: ok ? 1 : 0.6,
+              }}>{f.icon}{f.label}{ok ? "○" : "✕"}</span>
+            );
+          }) : (
+            <span style={{ fontFamily: SANS, fontSize: 10, color: C.muted }}>情報がほとんどありません</span>
+          )}
+        </span>
+      </span>
+      <button
+        onClick={() => { if (window.Sfx) { window.Sfx.unlock(); if (ng) window.Sfx.plus(); else window.Sfx.minus(); } onToggleNg(); }}
+        aria-label={ng ? `${st.name}を候補に戻す` : `${st.name}をここは嫌だにする`}
+        style={{
+          flex: "0 0 auto", width: 46, padding: "9px 0", borderRadius: 9, cursor: "pointer",
+          border: `1.5px solid ${ng ? C.signal : C.line}`,
+          background: ng ? C.signal : C.paper, color: ng ? "#fff" : C.danger,
+          fontFamily: SANS, fontSize: 12, fontWeight: 800,
+        }}>{ng ? "戻す" : "嫌だ"}</button>
+    </div>
+  );
+}
+
 // 季節ものの街かどうかを特徴文から判定する（時期を外すと空振りしやすい）
 const SEASON_KW = ["桜", "紫陽花", "あじさい", "花火", "紅葉", "海水浴", "イルミネーション", "梅林", "ひまわり", "菜の花", "初詣", "チューリップ", "藤棚"];
 // アイコン行では伝わらない懸念だけを文章にする。多すぎると読まれないので2件まで。
@@ -1593,6 +1645,11 @@ function App() {
   const [listQ, setListQ] = useState("");
   const [listArea, setListArea] = useState("all");
   const [listSort, setListSort] = useState("time");
+  // 一覧で個別に「ここは嫌だ」を付けた駅。母集団からは消さず、印として持つ
+  // （気が変わったら戻せるようにするため）。決めるときだけ除いて渡す。
+  const [listNg, setListNg] = useState([]);
+  // 件数が多いので、既定は1行ずつの詰まった表示。カード表示にも切り替えられる。
+  const [listCompact, setListCompact] = useState(true);
   // 【駅を選んで決める】条件を使わず、自分たちで並べた駅から1件に絞るモード
   const [customIds, setCustomIds] = useState([]);
   // いま「1件に絞る」画面に出ている集合の出どころ。見出しと戻り先が変わる。
@@ -1814,7 +1871,30 @@ function App() {
     setListKeep(listView.slice(0, i + 1).map((s) => s.id));
     setListQ(""); setListArea("all");
   };
-  const resetList = () => { setListKeep(null); setListQ(""); setListArea("all"); };
+  const resetList = () => { setListKeep(null); setListQ(""); setListArea("all"); setListNg([]); };
+
+  /* ---- 一覧の「ここは嫌だ」（個別＋一括）---- */
+  const listNgSet = useMemo(() => new Set(listNg), [listNg]);
+  // 決めるときに渡すのは、表示中のうち「嫌だ」を付けていないもの
+  const listReady = useMemo(() => listView.filter((s) => !listNgSet.has(s.id)), [listView, listNgSet]);
+  const listNgShown = listView.length - listReady.length;
+  const toggleListNg = (id) => setListNg((cur) => (
+    cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+  // 一括：表示中をまとめて外す／戻す。多いときに1件ずつ押さなくて済むように。
+  const ngAllShown = () => setListNg((cur) => {
+    const next = new Set(cur);
+    listView.forEach((s) => next.add(s.id));
+    return [...next];
+  });
+  const unNgAllShown = () => setListNg((cur) => {
+    const shown = new Set(listView.map((s) => s.id));
+    return cur.filter((id) => !shown.has(id));
+  });
+  // 外した分を母集団からも消して確定する（印のままだと絞りを重ねたとき分かりにくい）
+  const dropNg = () => {
+    setListKeep(listPool.filter((s) => !listNgSet.has(s.id)).map((s) => s.id));
+    setListNg([]);
+  };
 
   /* ---- 駅を選んで決める（カスタム）---- */
   const customList = useMemo(
@@ -1924,7 +2004,7 @@ function App() {
     setHf({ ...DEFAULT_HF, timeRanges: {} });
     setHardWishes({}); setCompanion(""); setMainWish({}); setBases([BASE_DEFAULT]);
     setShown([]); setExcluded([]); setChosen(null); setDrawing(false);
-    setListKeep(null); setListQ(""); setListArea("all"); setListSort("time");
+    setListKeep(null); setListQ(""); setListArea("all"); setListSort("time"); setListNg([]);
     setCustomIds([]); setPickSource("random");
     setMissionList(null); setMissionN(1);
     setLastRecordedId(null); setFromShare(false);
@@ -2147,7 +2227,14 @@ function App() {
     if (screen === "listall") {
       // 進めない状態のときは、押せないボタンを置いて行き止まりにするのではなく、
       // そこから抜け出す操作そのものをボタンにする。
-      if (listView.length === 0) {
+      if (listReady.length === 0) {
+        // 全部「嫌だ」にした／絞りに合わない／全部捨てた／条件が0件 の4通り
+        if (listView.length > 0) {
+          return {
+            backTo: "step1", backLabel: "条件へ",
+            ctaLabel: "外したのをぜんぶ戻す", onCta: unNgAllShown,
+          };
+        }
         const byFilter = listPool.length > 0;   // 絞りのせいか、全部捨てたのか
         return {
           backTo: "step1", backLabel: "条件へ",
@@ -2158,8 +2245,8 @@ function App() {
       }
       return {
         backTo: "step1", backLabel: "条件へ",
-        ctaLabel: `この${listView.length}件から決める →`,
-        onCta: () => pickFrom(listView, "list"),
+        ctaLabel: `この${listReady.length}件から決める →`,
+        onCta: () => pickFrom(listReady, "list"),
       };
     }
     if (screen === "custom") {
@@ -2712,7 +2799,7 @@ function App() {
       {screen === "listall" && (
         <Fade key="listall">
           <StepHead n="02" title="条件に合う全件"
-            sub="絞って並べ替えて、いらないものを捨てていけます。残った中から1件に決めます。" />
+            sub="絞る・並べ替える・1件ずつ外す、のどれでも削れます。残った中から1件に決めます。" />
 
           <div style={{
             display: "flex", alignItems: "baseline", justifyContent: "space-between",
@@ -2766,11 +2853,47 @@ function App() {
             ))}
           </Row>
           <p style={{ fontFamily: SANS, fontSize: 11.5, color: C.muted, margin: "8px 2px 0", lineHeight: 1.6 }}>
-            並べたあと、各行の <b>「ここから下を捨てる」</b> を押すと、その行より下をまとめて外せます。
+            並べたあと、各行の <b>「ここから下を捨てる」</b> でその行より下をまとめて外せます。
+            1件ずつなら各行の <b>「嫌だ」</b>、まとめてなら下の <b>「表示中をぜんぶ外す」</b> が使えます。
           </p>
           <div style={{ height: 18 }} />
 
           <FieldLabel eyebrow="LIST" title={`${listView.length} 件`} />
+          {listView.length > 0 && (
+            <>
+              {/* 一括操作。件数が多いときに1件ずつ押さなくて済むように。 */}
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+                <Chip active={false} onClick={() => { if (window.Sfx) { window.Sfx.unlock(); window.Sfx.minus(); } ngAllShown(); }}>
+                  表示中をぜんぶ外す
+                </Chip>
+                {listNgShown > 0 && (
+                  <Chip active={false} onClick={() => { if (window.Sfx) { window.Sfx.unlock(); window.Sfx.plus(); } unNgAllShown(); }}>
+                    ぜんぶ戻す
+                  </Chip>
+                )}
+                <span style={{ flex: 1 }} />
+                <Chip active={!listCompact} onClick={() => setListCompact((v) => !v)}>
+                  {listCompact ? "カード表示にする" : "1行表示にする"}
+                </Chip>
+              </div>
+              <div style={{
+                display: "flex", alignItems: "center", justifyContent: "space-between",
+                gap: 8, flexWrap: "wrap",
+                fontFamily: SANS, fontSize: 12.5, color: C.inkSoft, marginBottom: 10,
+              }}>
+                <span>
+                  のこす <b style={{ fontFamily: MONO, fontSize: 16, color: listReady.length ? C.signal : C.danger }}>{listReady.length}</b> 件
+                  {listNgShown > 0 && <span style={{ color: C.muted }}>（{listNgShown} 件を外しています）</span>}
+                </span>
+                {listNgShown > 0 && (
+                  <button onClick={() => { if (window.Sfx) { window.Sfx.unlock(); window.Sfx.minus(); } dropNg(); }}
+                    style={{ flex: "0 0 auto", background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: SANS, fontSize: 12.5, fontWeight: 700, color: C.signal, textDecoration: "underline", textUnderlineOffset: 2 }}>
+                    外した分を捨てる
+                  </button>
+                )}
+              </div>
+            </>
+          )}
           {listView.length === 0 ? (
             <div style={{ border: `2px dashed ${C.line}`, borderRadius: 16, padding: 20, background: C.paperCard, textAlign: "center" }}>
               <p style={{ fontFamily: SANS, fontSize: 14.5, color: C.inkSoft, margin: "0 0 14px", lineHeight: 1.7 }}>
@@ -2787,22 +2910,34 @@ function App() {
                   : <Btn kind="ghost" onClick={() => { setListQ(""); setListArea("all"); }}>絞りをクリア</Btn>}
             </div>
           ) : (
-            <div style={{ display: "grid", gap: 12 }}>
+            // minmax(0,1fr) にしないと、中身の最小幅で列が広がり画面からはみ出す
+            <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: listCompact ? 7 : 12 }}>
               {listView.map((st, i) => (
                 <div key={st.id}>
-                  <StationCard
-                    st={st} index={i}
-                    timeText={hf.timeOn ? timeSummary(st) : null}
-                    hops={maxHops(st)}
-                    times={bases.filter(Boolean).length > 1 ? stTimes(st) : null}
-                  />
+                  {listCompact ? (
+                    <CompactRow
+                      st={st} index={i}
+                      timeText={hf.timeOn ? timeSummary(st) : null}
+                      ng={listNgSet.has(st.id)}
+                      onToggleNg={() => toggleListNg(st.id)}
+                    />
+                  ) : (
+                    <StationCard
+                      st={st} index={i}
+                      timeText={hf.timeOn ? timeSummary(st) : null}
+                      hops={maxHops(st)}
+                      times={bases.filter(Boolean).length > 1 ? stTimes(st) : null}
+                      excludedMark={listNgSet.has(st.id)}
+                      onToggleExclude={() => toggleListNg(st.id)}
+                    />
+                  )}
                   {i < listView.length - 1 && (
                     <button
                       onClick={() => { if (window.Sfx) { window.Sfx.unlock(); window.Sfx.minus(); } cutBelow(i); }}
                       style={{
-                        width: "100%", marginTop: 6, background: "none", border: `1px dashed ${C.line}`,
-                        borderRadius: 10, padding: "7px 10px", cursor: "pointer",
-                        fontFamily: SANS, fontSize: 12, fontWeight: 700, color: C.muted,
+                        width: "100%", marginTop: listCompact ? 4 : 6, background: "none", border: `1px dashed ${C.line}`,
+                        borderRadius: 10, padding: listCompact ? "4px 10px" : "7px 10px", cursor: "pointer",
+                        fontFamily: SANS, fontSize: listCompact ? 11 : 12, fontWeight: 700, color: C.muted,
                       }}>
                       ✂ ここから下を捨てる（{listView.length - i - 1} 件）
                     </button>
