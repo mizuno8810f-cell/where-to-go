@@ -95,11 +95,14 @@ def soft_weight2(st, mains, companion):
     return w
 
 
-def apply_hard(hf, tmaps, wishes, visited, mains=None, companion=None):
+def apply_hard(hf, tmaps, wishes, visited, mains=None, companion=None, home_names=None):
     allowed = PRIORITY_SET[hf["tier"]]
     out = []
     for st in STATIONS:
         if st["searchPriority"] not in allowed:
+            continue
+        # 出発駅そのものは行き先にならない（app.js と同じ扱い）
+        if home_names and st["name"] in home_names:
             continue
         if hf["timeOn"]:
             ok = True
@@ -301,10 +304,12 @@ def run(n_persona=500, months=12, seed=424242):
 
     for p in people:
         tmaps_single = [shortest(p["home_id"])]
+        home_names = {p["home"]}
         if p["uses_multi_base"]:
             # 友人と待ち合わせ想定でもう1駅
             other = P._pick(rng, P.HOME_WEIGHTS)
             tmaps_multi = [shortest(p["home_id"]), shortest(P.BY_NAME[other]["id"])]
+            home_names.add(other)
         else:
             tmaps_multi = tmaps_single
 
@@ -324,14 +329,14 @@ def run(n_persona=500, months=12, seed=424242):
             rec["n"] += 1
 
             cands = dedupe(apply_hard(cond["hf"], tmaps, cond["wishes"], visited,
-                                      cond.get("mains"), cond.get("companion")), tmaps)
+                                      cond.get("mains"), cond.get("companion"), home_names), tmaps)
             if not cands:
                 # 条件をゆるめる提案に従う人もいる（習熟度が高いほど従う）
                 if rng.random() < {"低": 0.25, "中": 0.5, "高": 0.8}[p["skill"]]:
                     cond["wishes"] = {}
                     soft = {g: "soft" for g in (cond.get("mains") or {})}
                     cands = dedupe(apply_hard(cond["hf"], tmaps, {}, visited,
-                                              soft, cond.get("companion")), tmaps)
+                                              soft, cond.get("companion"), home_names), tmaps)
                     cond["mains"] = soft
                 if not cands:
                     rec["zero"] += 1
