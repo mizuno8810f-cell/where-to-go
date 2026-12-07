@@ -1800,8 +1800,9 @@ function App() {
     }[listSort];
     return cmp ? [...hit].sort(cmp) : hit;
   }, [listPool, listQ, listArea, listSort, mainWish, timeMaps, bases]);
-  // 絞りが効いていて、押せば母集団を削れる状態か
-  const listFiltered = listView.length < listPool.length;
+  // 押せば母集団を削れる状態か。0件に絞った状態で押せてしまうと
+  // 全消しになってしまうので、1件以上残るときだけ有効にする。
+  const listFiltered = listView.length > 0 && listView.length < listPool.length;
 
   // 「いま表示している分だけ残す」＝フィルター外を捨てる
   const keepFiltered = () => {
@@ -2762,13 +2763,17 @@ function App() {
           {listView.length === 0 ? (
             <div style={{ border: `2px dashed ${C.line}`, borderRadius: 16, padding: 20, background: C.paperCard, textAlign: "center" }}>
               <p style={{ fontFamily: SANS, fontSize: 14.5, color: C.inkSoft, margin: "0 0 14px", lineHeight: 1.7 }}>
-                {listPool.length === 0
-                  ? "全部捨ててしまいました。「絞り込みを戻す」で元に戻せます。"
-                  : "この絞りに合う駅がありません。検索語やエリアを変えてください。"}
+                {count === 0
+                  ? "条件に合う駅がありません。条件を少しゆるめてください。"
+                  : listPool.length === 0
+                    ? "全部捨ててしまいました。「絞り込みを戻す」で元に戻せます。"
+                    : "この絞りに合う駅がありません。検索語やエリアを変えてください。"}
               </p>
-              {listPool.length === 0
-                ? <Btn onClick={resetList}>絞り込みを戻す</Btn>
-                : <Btn kind="ghost" onClick={() => { setListQ(""); setListArea("all"); }}>絞りをクリア</Btn>}
+              {count === 0
+                ? <Btn onClick={() => setScreen("step1")}>条件を見直す</Btn>
+                : listPool.length === 0
+                  ? <Btn onClick={resetList}>絞り込みを戻す</Btn>
+                  : <Btn kind="ghost" onClick={() => { setListQ(""); setListArea("all"); }}>絞りをクリア</Btn>}
             </div>
           ) : (
             <div style={{ display: "grid", gap: 12 }}>
@@ -2804,6 +2809,16 @@ function App() {
           <StepHead n="01" title="駅を選んで決める"
             sub="行きたい駅をいくつか挙げてください。そのあと「ここは嫌だ」で削って、最後の1件をルーレットで決めます。" />
           <CustomPicker stations={stations} selectedIds={customIds} onToggle={toggleCustom} />
+          {/* このモードは出発駅を選ぶ画面を通らない。カードに出る所要時間が
+              どこからのものか分からないと誤解するので明記する。 */}
+          <p style={{
+            fontFamily: SANS, fontSize: 11.5, lineHeight: 1.6, color: C.muted,
+            background: C.paperCard, border: `1px solid ${C.line}`, borderRadius: 10,
+            padding: "8px 11px", margin: "12px 0 0",
+          }}>
+            カードに出る所要時間は <b style={{ color: C.inkSoft }}>{baseNames.filter(Boolean).join("・") || "出発駅"}</b> からの目安です。
+            変えたいときは、ホームの「はじめる」から出発駅を設定してください。
+          </p>
           <div style={{ height: 18 }} />
           <FieldLabel eyebrow="PICKED" title={`えらんだ ${customList.length} 件`} />
           {customList.length === 0 ? (
