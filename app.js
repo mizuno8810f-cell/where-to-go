@@ -197,9 +197,10 @@ const SCORE_KEYS = ["drinking","gourmet","cafe","shopping","entertainment","natu
 const AREA_LABEL = ["東京", "神奈川"];
 const BASE_DEFAULT = "1130208"; // 新宿
 // 検索条件のデフォルト値（ホームに戻ると常にこの状態に戻す）
-// baseInclude: 出発駅そのものを行き先の候補に入れるか（駅idごと）。
-//   既定は入れない。所要時間0分の自駅が「近い順」の先頭に出てしまうため。
-const DEFAULT_HF = { priority: "standard", timeOn: true, timeMin: 0, timeMax: 60, timePerBase: false, timeRanges: {}, history: "prefer", baseInclude: {} };
+// baseIncludeOn: 出発駅そのものを行き先の候補に入れるか。既定はオフ＝入れない
+//   （所要時間0分の自駅が「近い順」の先頭に出てしまうため）。
+// baseInclude:   オンのとき、駅ごとに入れる／入れないを持つ（駅id→true）。
+const DEFAULT_HF = { priority: "standard", timeOn: true, timeMin: 0, timeMax: 60, timePerBase: false, timeRanges: {}, history: "prefer", baseIncludeOn: false, baseInclude: {} };
 
 // 隣接駅グラフは data/adjacency.json から起動時に読み込む
 let ADJ = {};
@@ -1952,12 +1953,12 @@ function App() {
   const excludedBaseNames = useMemo(() => {
     const out = new Set();
     bases.filter(Boolean).forEach((b) => {
-      if (hf.baseInclude && hf.baseInclude[b]) return;
+      if (hf.baseIncludeOn && hf.baseInclude && hf.baseInclude[b]) return;
       const st = stations.find((x) => x.id === b);
       if (st) out.add(st.name);
     });
     return out;
-  }, [stations, bases, hf.baseInclude]);
+  }, [stations, bases, hf.baseIncludeOn, hf.baseInclude]);
 
   const candidates = useMemo(() => {
     const filtered = applyHard(stations, hf, timeFilters, hardWishes, mainWish, companion);
@@ -2147,7 +2148,7 @@ function App() {
 
   // 条件を丸ごとリセット（デフォルト値へ）。出発駅も既定に戻す（Cookieは消さない）。
   const resetConditions = () => {
-    setHf({ ...DEFAULT_HF, timeRanges: {}, baseInclude: {} });
+    setHf({ ...DEFAULT_HF, timeRanges: {}, baseIncludeOn: false, baseInclude: {} });
     setHardWishes({}); setCompanion(""); setMainWish({}); setBases([BASE_DEFAULT]);
     setShown([]); setExcluded([]); setChosen(null); setDrawing(false);
     setListKeep(null); setListQ(""); setListArea("all"); setListSort("time"); setListNg([]);
@@ -2798,35 +2799,80 @@ function App() {
             </p>
           )}
           {/* 出発駅そのものを行き先にするか。既定は外す（所要時間0分で先頭に出るため）だが、
-              「地元で済ませたい」「友人の最寄りに行く」こともあるので選べるようにする。 */}
-          {bases.filter(Boolean).length > 0 && (
-            <div style={{
-              marginTop: 10, background: C.paperCard, border: `1px solid ${C.line}`,
-              borderRadius: 12, padding: "11px 13px",
-            }}>
-              <div style={{ fontFamily: SANS, fontSize: 12.5, fontWeight: 700, color: C.ink, marginBottom: 8 }}>
-                出発駅そのものも行き先の候補に入れる？
+              「地元で済ませたい」「友人の最寄りに行く」こともあるので選べるようにする。
+              まず入れるかどうかを決め、入れるときだけ駅ごとの二択を出す。 */}
+          {bases.filter(Boolean).length > 0 && (() => {
+            const list = bases.filter(Boolean);
+            const on = !!hf.baseIncludeOn;
+            const setOn = (v) => setHf((cur) => (v
+              // 入れるに切り替えたら、ひとまず全部の出発駅を入れる扱いにする
+              ? { ...cur, baseIncludeOn: true, baseInclude: Object.fromEntries(list.map((b) => [b, true])) }
+              : { ...cur, baseIncludeOn: false, baseInclude: {} }));
+            return (
+              <div style={{ marginTop: 10, background: C.paperCard, border: `1px solid ${C.line}`, borderRadius: 12, padding: "11px 13px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <span style={{ flex: 1, minWidth: 150, fontFamily: SANS, fontSize: 12.5, fontWeight: 700, color: C.ink }}>
+                    出発駅そのものも行き先にする
+                  </span>
+                  <button
+                    onClick={() => { if (window.Sfx) { window.Sfx.unlock(); window.Sfx.tap(); } setOn(!on); }}
+                    aria-pressed={on}
+                    style={{
+                      flex: "0 0 auto", borderRadius: 999, cursor: "pointer", padding: "8px 16px",
+                      border: `1.5px solid ${on ? C.signal : C.line}`,
+                      background: on ? C.signal : C.paper, color: on ? "#fff" : C.inkSoft,
+                      fontFamily: SANS, fontSize: 13, fontWeight: 800, whiteSpace: "nowrap",
+                    }}>
+                    {on ? "入れる" : "入れない"}
+                  </button>
+                </div>
+                {!on && (
+                  <p style={{ fontFamily: SANS, fontSize: 11.5, color: C.muted, margin: "8px 0 0", lineHeight: 1.6 }}>
+                    いまは出発駅を候補から外しています。入れると所要時間0分でいちばん近い候補として出ます。
+                  </p>
+                )}
+                {on && (
+                  <div style={{ marginTop: 10, display: "grid", gap: 8 }}>
+                    {list.map((b) => {
+                      const st = stations.find((x) => x.id === b);
+                      const yes = !!(hf.baseInclude && hf.baseInclude[b]);
+                      const seg = (v, label) => (
+                        <button
+                          onClick={() => { if (window.Sfx) { window.Sfx.unlock(); window.Sfx.tap(); }
+                            setHf((cur) => {
+                              const next = { ...(cur.baseInclude || {}) };
+                              if (v) next[b] = true; else delete next[b];
+                              return { ...cur, baseInclude: next };
+                            }); }}
+                          style={{
+                            flex: 1, padding: "8px 4px", cursor: "pointer", border: "none",
+                            borderLeft: v ? `1px solid ${C.line}` : "none",
+                            background: yes === v ? (v ? C.signal : "rgba(23,38,58,.10)") : "transparent",
+                            color: yes === v ? (v ? "#fff" : C.ink) : C.muted,
+                            fontFamily: SANS, fontSize: 12.5, fontWeight: 700, whiteSpace: "nowrap",
+                          }}>{label}</button>
+                      );
+                      return (
+                        <div key={b} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                          <span style={{
+                            flex: 1, minWidth: 0, fontFamily: SANS, fontSize: 13.5, fontWeight: 700, color: C.ink,
+                            overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+                          }}>{st ? st.name : "出発駅"}</span>
+                          <div style={{
+                            flex: "0 0 auto", width: 150, display: "flex",
+                            border: `1.5px solid ${C.line}`, borderRadius: 10, overflow: "hidden", background: C.paper,
+                          }}>
+                            {seg(false, "入れない")}
+                            {seg(true, "入れる")}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                {bases.filter(Boolean).map((b) => {
-                  const st = stations.find((x) => x.id === b);
-                  const on = !!(hf.baseInclude && hf.baseInclude[b]);
-                  return (
-                    <Chip key={b} active={on} onClick={() => setHf((cur) => {
-                      const next = { ...(cur.baseInclude || {}) };
-                      if (next[b]) delete next[b]; else next[b] = true;
-                      return { ...cur, baseInclude: next };
-                    })}>
-                      {st ? st.name : "出発駅"}{on ? " を入れる" : " は入れない"}
-                    </Chip>
-                  );
-                })}
-              </div>
-              <p style={{ fontFamily: SANS, fontSize: 11.5, color: C.muted, margin: "8px 0 0", lineHeight: 1.6 }}>
-                既定では入れません。入れると所要時間0分でいちばん近い候補として出ます。
-              </p>
-            </div>
-          )}
+            );
+          })()}
           <div style={{ height: 18 }} />
 
           <FieldLabel eyebrow="TIME" title={bases.filter(Boolean).length > 1 ? "各出発駅からの所要時間" : `${baseNames[0] || "出発駅"}からの所要時間`} />
