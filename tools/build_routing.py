@@ -37,8 +37,12 @@ OUT = os.path.join(ROOT, "data", "routing.json")
 # ---- 調整つまみ（実所要時間15件との誤差が最小になる値）-------------------
 TRANSFER_MIN = 5      # 乗換1回の加算（ホーム間の徒歩＋待ち）
 EXPRESS_MIN_KM = 16   # これ以上の距離を同一路線で走るとき、速達列車を考える
-EXPRESS_MAX_KMH = 70  # 速達の表定速度の上限
-EXPRESS_RATE = 1.4    # 速達は各停の何倍の表定速度か
+# 速達の表定速度の上限。JR東日本の実時刻 7,684件（16km以上を直通した列車）から
+# 求めた値。全種別の中央値 47.6 km/h、快速系の中央値 46.5、特別快速 61.1。
+# 実際に確かめられる例とも合う（小田急 新宿→小田原 快速急行 82.5km を 90分＝55km/h、
+# 中央線 新宿→高尾 特快 42.8km を 45分＝57km/h）。
+EXPRESS_MAX_KMH = 55
+EXPRESS_RATE = 1.4    # 速達は各停の何倍の表定速度か（上限に当たることが多い）
 DETOUR = 1.18         # 直線距離 → 線路距離のおおよその係数
 KANTO = (138.6, 140.9, 34.7, 36.9)   # 経度min,max 緯度min,max
 
@@ -165,6 +169,30 @@ def resolve_positions(n02, stations, neighbours):
     return pos, lines
 
 
+def ambiguous_station_names():
+    """全国に同名の駅が離れて存在する駅名。JRの時刻表は全国ぶんなので、
+       高崎線の「井野」（群馬）をこちらの「井野」（千葉）と取り違えてしまう。"""
+    with zipfile.ZipFile(N02_ZIP) as z:
+        data = json.loads(z.read(STATION_GEOJSON).decode("utf-8"))
+    byname = collections.defaultdict(list)
+    for f in data["features"]:
+        g = f["geometry"]; c = g["coordinates"]
+        if g["type"] == "LineString":
+            lon = sum(x[0] for x in c) / len(c); lat = sum(x[1] for x in c) / len(c)
+        else:
+            lon, lat = c[0], c[1]
+        byname[norm(f["properties"]["N02_005"])].append((lon, lat))
+    bad = set()
+    for n, pts in byname.items():
+        cl = []
+        for pt in pts:
+            if not any(great_circle_km(c0, pt) < 20 for c0 in cl):
+                cl.append(pt)
+            if len(cl) > 1:
+                bad.add(n); break
+    return bad
+
+
 def main():
     stations = json.load(open(os.path.join(ROOT, "data", "stations.json"), encoding="utf-8"))
     adj = json.load(open(os.path.join(ROOT, "data", "adjacency.json"), encoding="utf-8"))
@@ -287,6 +315,58 @@ def main():
         put(a, b, w, L)
     print(f"速達列車として直結した区間: {len(express)}")
 
+    # ⑥ 実測値で上書きする。JR東日本の公式時刻表から集めた「1本の列車に
+    #    乗り通した実時間」があるものは、推定より常にそちらを使う。
+    #    （tools/fetch_jr_times.py が data/jr_times.json を作る）
+    real_path = os.path.join(ROOT, "data", "jr_times.json")
+    if os.path.exists(real_path):
+        jr = json.load(open(real_path, encoding="utf-8"))
+        bynorm = {}
+        for o in stations:
+            bynorm.setdefault(norm(o["name"]), o)
+        amb = ambiguous_station_names()
+        used = better = newedge = 0
+        svc_lines = {}
+        # 隣り合う停車駅の区間だけを使う。任意の2駅の最小値を繋ぐと、
+        # 1本の列車では出せない速さになってしまうため（新宿→小田原が
+        # 特別快速の実際77分に対して70分になっていた）。
+        for pr in jr.get("segments", jr["pairs"]):
+            na, nb_ = norm(pr["from"]), norm(pr["to"])
+            if na in amb or nb_ in amb or na == nb_:
+                continue
+            # 新幹線・特急・ライナーは別に料金が要る。おでかけの足として
+            # 前提にしないので、経路には使わない。
+            k0 = pr.get("kind") or ""
+            if any(x in k0 for x in ("新幹線", "特急", "ライナー", "ホームライナー")):
+                continue
+            oa, ob = bynorm.get(na), bynorm.get(nb_)
+            if not oa or not ob:
+                continue
+            shared = lines[oa["id"]] & lines[ob["id"]]
+            if not shared:
+                continue          # 同じ路線に乗っていないなら乗換が要る。直結しない
+            # 実測の区間は「その列車に乗り通したとき」の時間。各駅停車と快速を
+            # つなぐのは実際には乗り継ぎ（待ち時間がかかる）なので、列車種別まで
+            # 含めたものを1つの系統として扱い、種別が変わるときは乗換に数える。
+            kind = (pr.get("kind") or "普通").strip()
+            k = tuple(sorted([oa["id"], ob["id"]]))
+            cur = edges.get(k, {}).get("w")
+            if cur is None:
+                newedge += 1
+            elif pr["min"] < cur:
+                better += 1
+            for L in shared:
+                put(oa["id"], ob["id"], pr["min"], f"{L}#{kind}")
+                svc_lines.setdefault(oa["id"], set()).add(f"{L}#{kind}")
+                svc_lines.setdefault(ob["id"], set()).add(f"{L}#{kind}")
+            used += 1
+        for i, ss in svc_lines.items():
+            lines[i] |= ss
+        print(f"実測で置き換えた区間: {used}（新規 {newedge} / 推定より短かった {better}）"
+              f" / 列車種別の系統 {len({x for ss in svc_lines.values() for x in ss})}")
+    else:
+        print("（data/jr_times.json が無いので実測の上書きはしません）")
+
     names = sorted({L for e in edges.values() for L in e["lines"]})
     idx = {L: i for i, L in enumerate(names)}
     out = {
@@ -295,6 +375,8 @@ def main():
         "lines": names,
         "stationLines": {i: sorted(idx[L] for L in ls if L in idx)
                          for i, ls in lines.items() if ls},
+        # 同名異駅を解決したあとの駅の位置。検証スクリプトが距離の確認に使う。
+        "pos": {i: [round(p[0], 4), round(p[1], 4)] for i, p in pos.items() if p},
         "edges": [[u, v, e["w"], sorted(idx[L] for L in e["lines"])]
                   for (u, v), e in sorted(edges.items())],
     }

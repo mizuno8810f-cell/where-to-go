@@ -10,15 +10,53 @@
 
 使い方: python3 tools/compare_times.py
 """
-import json, os, re, math, heapq, collections, statistics, unicodedata
+import json, os, re, math, heapq, collections, statistics, unicodedata, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+N02_ZIP = os.path.join(ROOT, ".cache", "N02-25_GML.zip")
+MAX_KMH = 130          # 在来線でこれを超えるのはありえない＝同名異駅の取り違え
 
 
 def norm(s):
     s = unicodedata.normalize("NFKC", s)
     s = re.sub(r"[（(〈\[].*?[）)〉\]]", "", s)
     return s.replace("ヶ", "ケ").strip()
+
+
+def gc_km(a, b):
+    (x1, y1), (x2, y2) = a, b
+    R, p = 6371.0, math.pi / 180
+    return 2 * R * math.asin(math.sqrt(
+        math.sin((y2 - y1) * p / 2) ** 2
+        + math.cos(y1 * p) * math.cos(y2 * p) * math.sin((x2 - x1) * p / 2) ** 2))
+
+
+def ambiguous_names():
+    """全国に同名の駅が離れて存在する駅名を洗い出す。
+       JR の時刻表は全国ぶんなので、たとえば高崎線の「井野」（群馬）を
+       こちらの「井野」（千葉）と取り違えてしまう。そういう名前は使わない。"""
+    with zipfile.ZipFile(N02_ZIP) as z:
+        data = json.loads(z.read("N02-25_GML/UTF-8/N02-25_Station.geojson").decode("utf-8"))
+    byname = collections.defaultdict(list)
+    for f in data["features"]:
+        g = f["geometry"]; c = g["coordinates"]
+        if g["type"] == "LineString":
+            lon = sum(x[0] for x in c) / len(c); lat = sum(x[1] for x in c) / len(c)
+        else:
+            lon, lat = c[0], c[1]
+        byname[norm(f["properties"]["N02_005"])].append((lon, lat))
+    bad = set()
+    for n, pts in byname.items():
+        clusters = []
+        for pt in pts:
+            for cl in clusters:
+                if gc_km(cl[0], pt) < 20:
+                    break
+            else:
+                clusters.append([pt])
+            if len(clusters) > 1:
+                bad.add(n); break
+    return bad
 
 
 def load():
@@ -64,26 +102,47 @@ def main():
     for p in jr["pairs"]:
         byfrom[p["from"]].append(p)
 
+    pos = {k: tuple(v) for k, v in rt.get("pos", {}).items()}
+    amb = ambiguous_names()
+    print(f"全国に同名の駅がある駅名: {len(amb)} 件（取り違えを避けるため使わない）")
     rows = []
     miss = set()
+    skipped = collections.Counter()
     for fname, ps in byfrom.items():
+        if norm(fname) in amb:
+            skipped["全国に同名の駅がある"] += len(ps); continue
         a = byname.get(norm(fname))
         if not a:
             miss.add(fname); continue
         dist, tr = shortest(G, TR, SL, a["id"])
         for p in ps:
+            if norm(p["to"]) in amb:
+                skipped["全国に同名の駅がある"] += 1; continue
             b = byname.get(norm(p["to"]))
             if not b:
                 miss.add(p["to"]); continue
+            if b["id"] == a["id"]:
+                skipped["同じ駅（山手線などの一周）"] += 1; continue
+            # 新幹線と特急は別に特急券が要る。おでかけの足として前提にしないので
+            # アプリは経路に使わない。比較からも外す。
+            if p["kind"] and ("新幹線" in p["kind"] or "特急" in p["kind"]):
+                skipped["新幹線・特急（別料金なのでアプリは使わない）"] += 1; continue
             d = dist.get(b["id"])
             if d is None:
                 continue
+            # 同名異駅の取り違えを落とす（在来線でありえない速度になる）
+            if a["id"] in pos and b["id"] in pos:
+                km = gc_km(pos[a["id"]], pos[b["id"]]) * 1.18
+                if p["min"] > 0 and km / (p["min"] / 60.0) > MAX_KMH:
+                    skipped["同名異駅の取り違え"] += 1; continue
             rows.append({"from": fname, "to": p["to"], "real": p["min"], "app": d,
                          "tr": tr[b["id"]], "kind": p["kind"], "diff": d - p["min"]})
 
     print(f"突き合わせたペア: {len(rows)}（列車 {jr['trains']} 本・実データ {len(jr['pairs'])} ペア）")
     if miss:
-        print(f"手持ちの駅データに無い駅: {len(miss)}（例 {' '.join(sorted(miss)[:8])}）")
+        print(f"手持ちの駅データに無い駅: {len(miss)}（関東以外。例 {' '.join(sorted(miss)[:6])}）")
+    for k, v in skipped.most_common():
+        print(f"  除外 {k}: {v} 件")
     if not rows:
         return
 
@@ -110,6 +169,13 @@ def main():
             dd = [x["diff"] for x in v]
             print(f"  {str(k):<22}{len(v):>6}件  ズレ中央値 {statistics.median(dd):+5.0f}分"
                   f"  絶対値平均 {statistics.mean([abs(x) for x in dd]):5.1f}分")
+
+    adj = [r for r in rows if r["real"] <= 4]
+    if adj:
+        da = [r["diff"] for r in adj]
+        print(f"\n■ 隣り合う駅（実4分以内 {len(adj)}件）＝ここは実測が最速で確実")
+        print(f"   ズレ中央値 {statistics.median(da):+.0f}分 / 絶対値平均 {statistics.mean([abs(x) for x in da]):.1f}分"
+              f" / ぴったり一致 {sum(1 for x in da if x == 0)*100//len(da)}%")
 
     table("実所要時間の帯ごと", lambda r: ("〜15分" if r["real"] < 15 else "15〜30分" if r["real"] < 30
                                        else "30〜60分" if r["real"] < 60 else "60〜90分" if r["real"] < 90 else "90分〜"),

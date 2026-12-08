@@ -79,7 +79,8 @@ def parse_train(hdoc):
 
 def main():
     cache = os.path.join(ROOT, ".cache", "jreast")
-    best = {}          # (駅A,駅B) → {"min":分, "kind":種別}
+    best = {}          # (駅A,駅B) → {"min":分, "kind":種別}（検証用）
+    seg = {}           # (駅A,駅B,種別) → 分（隣り合う停車駅。経路データ用）
     trains_read = 0
     rng = random.Random(7)
 
@@ -109,6 +110,18 @@ def main():
                 if len(stops) < 2:
                     continue
                 trains_read += 1
+                kd = (kind or "普通").strip()
+                # ① 隣り合う停車駅の区間。経路データを作るのに使う。
+                #    1本の列車の走りをそのまま足せるよう、連続する区間だけを持つ。
+                for i in range(len(stops) - 1):
+                    a, b = stops[i][0], stops[i + 1][0]
+                    mins = stops[i + 1][1] - stops[i][1]
+                    if not (0 < mins < 200) or a == b:
+                        continue
+                    k = (a, b, kd)
+                    if k not in seg or mins < seg[k]:
+                        seg[k] = mins
+                # ② 任意の2駅の組。検証（突き合わせ）に使う。
                 for i in range(len(stops)):
                     for j in range(i + 1, len(stops)):
                         a, b = stops[i][0], stops[j][0]
@@ -118,14 +131,16 @@ def main():
                         k = (a, b)
                         if k not in best or mins < best[k]["min"]:
                             best[k] = {"min": mins, "kind": kind}
-        print(f"   ここまで 列車 {trains_read} 本 / ペア {len(best)}")
+        print(f"   ここまで 列車 {trains_read} 本 / 区間 {len(seg)} / ペア {len(best)}")
 
     out = [{"from": a, "to": b, "min": v["min"], "kind": v["kind"]} for (a, b), v in best.items()]
     out.sort(key=lambda x: (x["from"], x["to"]))
+    segs = [{"from": a, "to": b, "kind": k, "min": m} for (a, b, k), m in sorted(seg.items())]
     json.dump({"source": "JR東日本 駅の時刻表 https://timetables.jreast.co.jp/",
-               "trains": trains_read, "pairs": out},
+               "trains": trains_read, "segments": segs, "pairs": out},
               open(OUT, "w", encoding="utf-8"), ensure_ascii=False)
-    print(f"\n列車 {trains_read} 本から {len(out)} ペアを取得 → {OUT} ({os.path.getsize(OUT):,} バイト)")
+    print(f"\n列車 {trains_read} 本 → 区間 {len(segs)} / 検証用ペア {len(out)}"
+          f" → {OUT} ({os.path.getsize(OUT):,} バイト)")
 
 
 if __name__ == "__main__":
