@@ -34,6 +34,10 @@ def gc_km(a, b):
 # 別に料金が要る列車（これらは経路に使わない）。会社によって呼び方が違う。
 #   JR … 新幹線・特急（あずさ、成田エクスプレス等）・ライナー
 #   京王 … 京王ライナーのみ。京王の「特急」は追加料金が要らない
+# 全国の時刻表を使うJRだけ、同名異駅の取り違えを避ける必要がある。
+# 事業者限定のデータ（京王など）はその会社の駅しか出てこないので対象外。
+NATIONWIDE = {"jr_times.json"}
+
 PAID_KINDS = {"jr_times.json": ("新幹線", "特急", "ライナー"),
               "keio_times.json": ("ライナー",)}
 
@@ -111,9 +115,8 @@ def main():
     for o in st:
         byname.setdefault(norm(o["name"]), o)
     G = collections.defaultdict(list)
-    for u, v, w, ls in rt["edges"]:
-        for L in ls:
-            G[u].append((v, w, L)); G[v].append((u, w, L))
+    for u, v, w, L in rt["edges"]:
+        G[u].append((v, w, L)); G[v].append((u, w, L))
     TR, SL = rt["transferMinutes"], rt["stationLines"]
 
     # 出発駅ごとにまとめて計算する
@@ -128,14 +131,17 @@ def main():
     miss = set()
     skipped = collections.Counter()
     for fname, ps in byfrom.items():
-        if norm(fname) in amb:
-            skipped["全国に同名の駅がある"] += len(ps); continue
+        if norm(fname) in amb and any(x.get("src", "jr_times.json") in NATIONWIDE for x in ps):
+            ps = [x for x in ps if x.get("src", "jr_times.json") not in NATIONWIDE]
+            skipped["全国に同名の駅がある"] += 1
+            if not ps:
+                continue
         a = byname.get(norm(fname))
         if not a:
             miss.add(fname); continue
         dist, tr = shortest(G, TR, SL, a["id"])
         for p in ps:
-            if norm(p["to"]) in amb:
+            if norm(p["to"]) in amb and p.get("src", "jr_times.json") in NATIONWIDE:
                 skipped["全国に同名の駅がある"] += 1; continue
             b = byname.get(norm(p["to"]))
             if not b:

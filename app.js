@@ -4254,12 +4254,12 @@ async function boot() {
       fetch("data/routing.json" + BUILD_Q).then((r) => r.json()),
     ]);
     // 経路探索しやすい形に展開する（駅 → [[相手, 分, 路線], ...]）
+    // 区間は「駅のペア × 系統」ごとに時間を持つ（快速の速い時間を各駅停車から
+    // 使えてしまわないように、同じペアでも系統ごとに別の区間にしてある）
     const G = {};
-    for (const [u, v, w, ls] of routeData.edges) {
-      for (const L of ls) {
-        (G[u] || (G[u] = [])).push([v, w, L]);
-        (G[v] || (G[v] = [])).push([u, w, L]);
-      }
+    for (const [u, v, w, L] of routeData.edges) {
+      (G[u] || (G[u] = [])).push([v, w, L]);
+      (G[v] || (G[v] = [])).push([u, w, L]);
     }
     ROUTE = { transferMinutes: routeData.transferMinutes, lines: routeData.lines,
               source: routeData.source, G, SL: routeData.stationLines };

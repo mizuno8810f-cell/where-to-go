@@ -77,6 +77,19 @@ def parse_train(hdoc):
     return kind, fixed
 
 
+def stop_class(stops):
+    """その列車がどれくらい駅を飛ばすかで系統を分ける。
+       JRの総武線は各駅停車も快速も種別が「普通」と出るため、種別だけで分けると
+       各停の区間と快速の区間が同じ系統になり、乗り継ぎ扱いにならないまま
+       自由につながってしまう（大宮→千葉が実際93分のところ64分になっていた）。
+       1区間あたりの所要時間で、各停／快速／速達に分ける。"""
+    if len(stops) < 2:
+        return "各停"
+    span = stops[-1][1] - stops[0][1]
+    avg = span / (len(stops) - 1)
+    return "各停" if avg < 3.0 else ("快速" if avg < 5.0 else "速達")
+
+
 def main():
     cache = os.path.join(ROOT, ".cache", "jreast")
     best = {}          # (駅A,駅B) → {"min":分, "kind":種別}（検証用）
@@ -110,7 +123,11 @@ def main():
                 if len(stops) < 2:
                     continue
                 trains_read += 1
-                kd = (kind or "普通").strip()
+                # 種別が「普通」のときだけ停車の粗さで分ける。特急や急行まで
+                # 分けると、同じ種別が平均停車間隔のわずかな差で別系統になり、
+                # ありもしない乗換が増える。
+                k0 = (kind or "普通").strip()
+                kd = (k0 + "/" + stop_class(stops)) if k0 == "普通" else k0
                 # ① 隣り合う停車駅の区間。経路データを作るのに使う。
                 #    1本の列車の走りをそのまま足せるよう、連続する区間だけを持つ。
                 for i in range(len(stops) - 1):

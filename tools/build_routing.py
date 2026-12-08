@@ -172,6 +172,10 @@ def resolve_positions(n02, stations, neighbours):
 # 別に料金が要る列車（これらは経路に使わない）。会社によって呼び方が違う。
 #   JR … 新幹線・特急（あずさ、成田エクスプレス等）・ライナー
 #   京王 … 京王ライナーのみ。京王の「特急」は追加料金が要らない
+# 全国の時刻表を使うJRだけ、同名異駅の取り違えを避ける必要がある。
+# 事業者限定のデータ（京王など）はその会社の駅しか出てこないので対象外。
+NATIONWIDE = {"jr_times.json"}
+
 PAID_KINDS = {"jr_times.json": ("新幹線", "特急", "ライナー"),
               "keio_times.json": ("ライナー",)}
 
@@ -278,25 +282,31 @@ def main():
             cs[i] |= cs[j]; cs.pop(j); nb[a].add(b); nb[b].add(a)
     print(f"途切れていた路線をつないだ区間: {len(added)}")
 
+    # 区間は「駅のペア × 系統」ごとに時間を持つ。ペアに1つの時間しか持たせないと、
+    # 快速の速い時間を各駅停車の系統からも使えてしまう（総武線で、各停の区間と
+    # 快速の区間を乗り継ぎなしにつないで、大宮→千葉が実際90分のところ69分になった）。
     edges = {}
     def put(u, v, w, L):
-        k = tuple(sorted([u, v]))
-        e = edges.setdefault(k, {"w": w, "lines": set()})
-        e["w"] = min(e["w"], w); e["lines"].add(L)
+        k = (min(u, v), max(u, v), L)
+        if k not in edges or w < edges[k]:
+            edges[k] = w
     for (u, v), w in base.items():
         sh = lines[u] & lines[v]
         for L in (sh or {"*"}):
             put(u, v, w, L)
+    def edge_min(u, v):
+        k0, k1 = min(u, v), max(u, v)
+        vals = [w for (a_, b_, _), w in edges.items() if a_ == k0 and b_ == k1]
+        return min(vals) if vals else None
     for a, b, w, L in added:
         put(a, b, w, L)
 
     # ⑤ 速達列車：同一路線で一定距離以上離れた主要駅どうしを直結
     import heapq
     line_g = collections.defaultdict(lambda: collections.defaultdict(list))
-    for (u, v), e in edges.items():
+    for (u, v, L), w in edges.items():
         d = great_circle_km(pos[u], pos[v]) * DETOUR if pos.get(u) and pos.get(v) else 0
-        for L in e["lines"]:
-            line_g[L][u].append((v, e["w"], d)); line_g[L][v].append((u, e["w"], d))
+        line_g[L][u].append((v, w, d)); line_g[L][v].append((u, w, d))
     express = []
     for L, g in line_g.items():
         if L == "*" or L.startswith(NO_EXPRESS):
@@ -354,7 +364,9 @@ def main():
         # 特別快速の実際77分に対して70分になっていた）。
         for pr in jr.get("segments", jr["pairs"]):
             na, nb_ = norm(pr["from"]), norm(pr["to"])
-            if na in amb or nb_ in amb or na == nb_:
+            if na == nb_:
+                continue
+            if pr.get("src", "jr_times.json") in NATIONWIDE and (na in amb or nb_ in amb):
                 continue
             # 新幹線・特急・ライナーは別に料金が要る。おでかけの足として
             # 前提にしないので、経路には使わない。
@@ -370,8 +382,7 @@ def main():
             # つなぐのは実際には乗り継ぎ（待ち時間がかかる）なので、列車種別まで
             # 含めたものを1つの系統として扱い、種別が変わるときは乗換に数える。
             kind = (pr.get("kind") or "普通").strip()
-            k = tuple(sorted([oa["id"], ob["id"]]))
-            cur = edges.get(k, {}).get("w")
+            cur = edge_min(oa["id"], ob["id"])
             if cur is None:
                 newedge += 1
             elif pr["min"] < cur:
@@ -388,7 +399,7 @@ def main():
     else:
         print("（実測のファイルが無いので上書きはしません）")
 
-    names = sorted({L for e in edges.values() for L in e["lines"]})
+    names = sorted({L for (_, _, L) in edges})
     idx = {L: i for i, L in enumerate(names)}
     out = {
         "source": "国土数値情報（鉄道データ N02-25）国土交通省",
@@ -398,8 +409,8 @@ def main():
                          for i, ls in lines.items() if ls},
         # 同名異駅を解決したあとの駅の位置。検証スクリプトが距離の確認に使う。
         "pos": {i: [round(p[0], 4), round(p[1], 4)] for i, p in pos.items() if p},
-        "edges": [[u, v, e["w"], sorted(idx[L] for L in e["lines"])]
-                  for (u, v), e in sorted(edges.items())],
+        # [駅A, 駅B, 分, 系統]。同じペアでも系統ごとに時間が違う。
+        "edges": [[u, v, w, idx[L]] for (u, v, L), w in sorted(edges.items())],
     }
     json.dump(out, open(OUT, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
     print(f"\n書き込みました: {OUT}")

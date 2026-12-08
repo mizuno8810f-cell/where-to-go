@@ -104,9 +104,8 @@ def main():
     byid = {o["id"]: o for o in stations}
     byname = {o["name"]: o for o in stations}
     G = collections.defaultdict(list)
-    for u, v, w, ls in rt["edges"]:
-        for L in ls:
-            G[u].append((v, w, L)); G[v].append((u, w, L))
+    for u, v, w, L in rt["edges"]:
+        G[u].append((v, w, L)); G[v].append((u, w, L))
     route = {"G": G, "transferMinutes": rt["transferMinutes"], "stationLines": rt["stationLines"]}
     pos = load_positions(stations)
     rng = random.Random(SEED)

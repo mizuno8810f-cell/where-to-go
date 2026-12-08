@@ -45,6 +45,19 @@ def get(url, key):
     return data
 
 
+def stop_class(stops):
+    """その列車がどれくらい駅を飛ばすかで系統を分ける。
+       JRの総武線は各駅停車も快速も種別が「普通」と出るため、種別だけで分けると
+       各停の区間と快速の区間が同じ系統になり、乗り継ぎ扱いにならないまま
+       自由につながってしまう（大宮→千葉が実際93分のところ64分になっていた）。
+       1区間あたりの所要時間で、各停／快速／速達に分ける。"""
+    if len(stops) < 2:
+        return "各停"
+    span = stops[-1][1] - stops[0][1]
+    avg = span / (len(stops) - 1)
+    return "各停" if avg < 3.0 else ("快速" if avg < 5.0 else "速達")
+
+
 def main():
     stations = json.load(open(os.path.join(ROOT, "data", "stations.json"), encoding="utf-8"))
     rt = json.load(open(os.path.join(ROOT, "data", "routing.json"), encoding="utf-8"))
@@ -123,11 +136,13 @@ def main():
                 add += 24 * 60
             fixed.append((nm, mi + add, kd)); prev = mi + add
         used += 1
+        cls = stop_class([(x[0], x[1]) for x in fixed])
         for i in range(len(fixed) - 1):
             a, b, mins = fixed[i][0], fixed[i + 1][0], fixed[i + 1][1] - fixed[i][1]
             if not (0 < mins < 120):
                 continue
-            k = (a, b, fixed[i][2])
+            k0 = fixed[i][2]
+            k = (a, b, (k0 + "/" + cls) if k0 in ("普通", "各駅停車") else k0)
             if k not in seg or mins < seg[k]:
                 seg[k] = mins
         for i in range(len(fixed)):
