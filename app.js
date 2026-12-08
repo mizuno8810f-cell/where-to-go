@@ -24,6 +24,130 @@ const SANS =
   'system-ui, -apple-system, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", Meiryo, sans-serif';
 const ROUND = '"M PLUS Rounded 1c", ' + SANS;
 
+/* ============================================================
+   候補一覧を1枚の画像にする（友だちへの共有用）
+
+   DOMのスクリーンショット系ライブラリは絵文字や日本語フォントが
+   崩れやすいので、canvas に直接描く。件数で体裁を変える：
+     〜12件 … 特徴文つきの大きめの行
+     〜20件 … 駅名と所要時間だけの1列
+     それ以上 … 2列（最大60件まで。残りは件数で示す）
+   ============================================================ */
+const SHARE_W = 680;
+const SHARE_MAX = 60;
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+// 幅に収まるように末尾を「…」で詰める
+function fitText(ctx, text, max) {
+  if (ctx.measureText(text).width <= max) return text;
+  let t = text;
+  while (t.length > 1 && ctx.measureText(t + "…").width > max) t = t.slice(0, -1);
+  return t + "…";
+}
+
+function buildShareCanvas({ heading, sub, items, note }) {
+  const dpr = 2;
+  const pad = 36;
+  const shown = items.slice(0, SHARE_MAX);
+  const twoCol = shown.length > 20;
+  const withFeature = shown.length <= 12;
+  const gap = 10;
+  const colW = twoCol ? (SHARE_W - pad * 2 - 18) / 2 : SHARE_W - pad * 2;
+  const rowH = (withFeature ? 74 : 46) + gap;
+  const rowsPerCol = twoCol ? Math.ceil(shown.length / 2) : shown.length;
+  const headH = 158;
+  const footH = 84;
+  const noteH = note ? 34 : 0;
+  const H = headH + rowsPerCol * rowH + noteH + footH;
+
+  const cv = document.createElement("canvas");
+  cv.width = SHARE_W * dpr;
+  cv.height = H * dpr;
+  const ctx = cv.getContext("2d");
+  ctx.scale(dpr, dpr);
+  ctx.textBaseline = "alphabetic";
+
+  ctx.fillStyle = C.paper;
+  ctx.fillRect(0, 0, SHARE_W, H);
+
+  // 見出し
+  ctx.fillStyle = C.signal;
+  ctx.font = `800 21px ${SANS}`;
+  ctx.fillText("ドコイク？", pad, 52);
+  ctx.fillStyle = C.ink;
+  ctx.font = `800 34px ${SANS}`;
+  ctx.fillText(fitText(ctx, heading, SHARE_W - pad * 2), pad, 100);
+  ctx.fillStyle = C.inkSoft;
+  ctx.font = `500 19px ${SANS}`;
+  ctx.fillText(fitText(ctx, sub, SHARE_W - pad * 2), pad, 130);
+
+  // 一覧
+  shown.forEach((it, i) => {
+    const col = twoCol && i >= rowsPerCol ? 1 : 0;
+    const row = twoCol ? i - col * rowsPerCol : i;
+    const x = pad + col * (colW + 18);
+    const y = headH + row * rowH;
+    const h = rowH - gap;
+
+    ctx.fillStyle = C.paperCard;
+    roundRect(ctx, x, y, colW, h, 12);
+    ctx.fill();
+    ctx.strokeStyle = C.line;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    const ix = x + 14;
+    ctx.fillStyle = C.muted;
+    ctx.font = `700 13px ${MONO}`;
+    const numW = 26;
+    ctx.fillText(String(i + 1), ix, y + (withFeature ? 29 : 29));
+
+    ctx.fillStyle = C.signalDim;
+    ctx.font = `700 15px ${MONO}`;
+    const tw = it.time ? ctx.measureText(it.time).width : 0;
+    if (it.time) ctx.fillText(it.time, x + colW - 14 - tw, y + 29);
+
+    ctx.fillStyle = C.ink;
+    ctx.font = `800 ${withFeature ? 23 : 20}px ${SANS}`;
+    const nameMax = colW - 28 - numW - (tw ? tw + 12 : 0);
+    ctx.fillText(fitText(ctx, it.name, nameMax), ix + numW, y + 30);
+
+    if (withFeature && it.feature) {
+      ctx.fillStyle = C.muted;
+      ctx.font = `400 16px ${SANS}`;
+      ctx.fillText(fitText(ctx, it.feature, colW - 28 - numW), ix + numW, y + 56);
+    }
+  });
+
+  let y = headH + rowsPerCol * rowH;
+  if (note) {
+    ctx.fillStyle = C.muted;
+    ctx.font = `500 17px ${SANS}`;
+    ctx.fillText(note, pad, y + 20);
+    y += noteH;
+  }
+
+  // 下の帯
+  ctx.strokeStyle = C.line;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(pad, y + 18);
+  ctx.lineTo(SHARE_W - pad, y + 18);
+  ctx.stroke();
+  ctx.fillStyle = C.muted;
+  ctx.font = `500 16px ${SANS}`;
+  ctx.fillText("ドコイク？ — 今日のおでかけ先をおまかせで", pad, y + 48);
+  return cv;
+}
+
 /* アプリのロゴ：一文字ずつ緑の丸で囲む（ド・コ・イ・ク）＋ ？ */
 function Logo({ size = 34 }) {
   const chars = ["ド", "コ", "イ", "ク"];
@@ -2068,6 +2192,68 @@ function App() {
   };
   // アプリの共有（トップページ）
   const doShare = () => shareWith("迷ったらこれ。今日のおでかけ先をおまかせで提案してくれるアプリ「ドコイク？」", appUrl());
+
+  /* ---- 候補一覧を友だちに送る ----------------------------------------
+     「ここからランダムでイイ？」と聞ける形にする。画像が一番伝わるので
+     canvas で1枚にして共有し、画像共有に対応していない環境では
+     ダウンロードに落とす。文字だけで送りたい人のために文章版も用意する。 */
+  const shareHeading = (n) => (n <= 20 ? "ここからランダムでイイ？" : "この中から決めよう");
+  const shareSub = (n) => {
+    const b = baseNames.filter(Boolean).join("・") || "出発駅";
+    const t = !hf.timeOn ? "時間の指定なし"
+      : hf.timePerBase ? "駅ごとに時間を指定"
+        : `${hf.timeMin > 0 ? hf.timeMin + "〜" : ""}${hf.timeMax >= 120 ? "制限なし" : hf.timeMax + "分"}`;
+    return `${b}から ${t} ・ ${n}件`;
+  };
+  const shareItems = (list) => list.map((st) => ({
+    name: st.name,
+    time: hf.timeOn ? timeSummary(st) : null,
+    feature: (st.dateFeature || "").trim(),
+  }));
+  // 文章版。画像が見られない相手にも駅名だけは伝わるようにする
+  const shareListText = (list) => {
+    const n = list.length;
+    const head = shareHeading(n) + `（${shareSub(n)}）`;
+    const lines = list.slice(0, 15).map((st, i) => (
+      `${i + 1}. ${st.name}${hf.timeOn ? `（${timeSummary(st)}）` : ""}`));
+    if (n > 15) lines.push(`…ほか ${n - 15} 件`);
+    return head + "\n" + lines.join("\n");
+  };
+  const shareListImage = async (list) => {
+    if (!list.length) return;
+    const n = list.length;
+    try {
+      const cv = buildShareCanvas({
+        heading: shareHeading(n),
+        sub: shareSub(n),
+        items: shareItems(list),
+        note: n > SHARE_MAX ? `…ほか ${n - SHARE_MAX} 件` : null,
+      });
+      const blob = await new Promise((res) => cv.toBlob(res, "image/png"));
+      if (!blob) throw new Error("toBlob failed");
+      const file = new File([blob], "dokoiku.png", { type: "image/png" });
+      const text = shareHeading(n) + "\n" + appUrl();
+      if (typeof navigator !== "undefined" && navigator.share && navigator.canShare
+          && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], text, title: "ドコイク？" });
+        return;
+      }
+      // 画像共有に対応していない（PCブラウザなど）。保存して手で送ってもらう。
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "dokoiku.png";
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      showShareToast("🖼 画像を保存しました。友だちに送れます！");
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+      showShareToast("画像を作れませんでした。文字で送ってみてください。");
+    }
+  };
+  const shareListTextOnly = (list) => {
+    if (!list.length) return;
+    shareWith(shareListText(list) + "\n\nこのアプリで出しました👇", appUrl());
+  };
   // 結果の共有：駅・出発駅・ミッションを URL(#) に埋め込み、開くと同じ結果画面を復元
   const shareResult = () => {
     if (!chosen) return;
@@ -2876,6 +3062,9 @@ function App() {
                   {listCompact ? "カード表示にする" : "1行表示にする"}
                 </Chip>
               </div>
+              <ShareRow n={listReady.length}
+                onImage={() => shareListImage(listReady)}
+                onText={() => shareListTextOnly(listReady)} />
               <div style={{
                 display: "flex", alignItems: "center", justifyContent: "space-between",
                 gap: 8, flexWrap: "wrap",
@@ -3042,6 +3231,9 @@ function App() {
                 </span>
                 <span style={{ fontFamily: MONO, fontSize: 12, color: C.muted, whiteSpace: "nowrap" }}>のこり {remaining} 件</span>
               </div>
+              <ShareRow n={remaining}
+                onImage={() => shareListImage(shown.filter((x) => !excluded.includes(x.id)))}
+                onText={() => shareListTextOnly(shown.filter((x) => !excluded.includes(x.id)))} />
               {/* 行ってから気づく「無いもの」を先に伝えるための凡例 */}
               <div style={{
                 fontFamily: SANS, fontSize: 11.5, lineHeight: 1.6, color: C.muted,
@@ -3386,6 +3578,29 @@ function Shell({ children, hasBar, noMotion }) {
     </div>
   );
 }
+/* 「この候補を友だちに送る」ボタン。画像が一番伝わるので画像を主役にし、
+   画像が送れない相手のために文字でも送れるようにする。 */
+function ShareRow({ n, onImage, onText }) {
+  if (!n) return null;
+  const base = {
+    borderRadius: 11, padding: "10px 12px", cursor: "pointer",
+    fontFamily: SANS, fontSize: 13.5, fontWeight: 800, whiteSpace: "nowrap",
+  };
+  const tap = () => { if (typeof window !== "undefined" && window.Sfx) { window.Sfx.unlock(); window.Sfx.tap(); } };
+  return (
+    <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+      <button onClick={() => { tap(); onImage(); }}
+        style={{ ...base, flex: 1, minWidth: 0, background: C.paperCard, border: `1.5px solid ${C.signal}`, color: C.signalDim, overflow: "hidden", textOverflow: "ellipsis" }}>
+        🖼 この{n}件を画像で送る
+      </button>
+      <button onClick={() => { tap(); onText(); }}
+        style={{ ...base, flex: "0 0 auto", background: C.paperCard, border: `1.5px solid ${C.line}`, color: C.inkSoft }}>
+        ✉️ 文字で
+      </button>
+    </div>
+  );
+}
+
 function Row({ children }) {
   return <div style={{ display: "flex", flexWrap: "wrap", gap: 9, marginBottom: 18 }}>{children}</div>;
 }
