@@ -181,8 +181,11 @@ def resolve_positions(n02, stations, neighbours):
 # 事業者限定のデータ（京王など）はその会社の駅しか出てこないので対象外。
 NATIONWIDE = {"jr_times.json"}
 
+# 別料金が要る列車。京急の特急・快特は追加料金なしなので、有料は
+# ウィング号（座席指定）だけ。
 PAID_KINDS = {"jr_times.json": ("新幹線", "特急", "ライナー"),
-              "keio_times.json": ("ライナー",)}
+              "keio_times.json": ("ライナー",),
+              "keikyu_times.json": ("ウィング",)}
 
 
 def is_paid(kind, src):
@@ -225,7 +228,7 @@ def _observed_line_speed(stations, lines, pos):
         bynorm.setdefault(norm(o["name"]), o)
     amb = ambiguous_station_names()
     best, why = {}, {}
-    for f in ("jr_times.json", "keio_times.json"):
+    for f in ("jr_times.json", "keio_times.json", "keikyu_times.json"):
         path = os.path.join(ROOT, "data", f)
         if not os.path.exists(path):
             continue
@@ -425,7 +428,7 @@ def main():
     # ⑥ 実測値で上書きする。JR東日本の公式時刻表から集めた「1本の列車に
     #    乗り通した実時間」があるものは、推定より常にそちらを使う。
     #    （tools/fetch_jr_times.py が data/jr_times.json を作る）
-    real_files = ["jr_times.json", "keio_times.json"]
+    real_files = ["jr_times.json", "keio_times.json", "keikyu_times.json"]
     real_paths = [os.path.join(ROOT, "data", f) for f in real_files]
     real_paths = [p for p in real_paths if os.path.exists(p)]
     if real_paths:
