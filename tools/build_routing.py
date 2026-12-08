@@ -169,6 +169,17 @@ def resolve_positions(n02, stations, neighbours):
     return pos, lines
 
 
+# 別に料金が要る列車（これらは経路に使わない）。会社によって呼び方が違う。
+#   JR … 新幹線・特急（あずさ、成田エクスプレス等）・ライナー
+#   京王 … 京王ライナーのみ。京王の「特急」は追加料金が要らない
+PAID_KINDS = {"jr_times.json": ("新幹線", "特急", "ライナー"),
+              "keio_times.json": ("ライナー",)}
+
+
+def is_paid(kind, src):
+    return any(x in (kind or "") for x in PAID_KINDS.get(src, ("新幹線", "特急", "ライナー")))
+
+
 def ambiguous_station_names():
     """全国に同名の駅が離れて存在する駅名。JRの時刻表は全国ぶんなので、
        高崎線の「井野」（群馬）をこちらの「井野」（千葉）と取り違えてしまう。"""
@@ -318,9 +329,20 @@ def main():
     # ⑥ 実測値で上書きする。JR東日本の公式時刻表から集めた「1本の列車に
     #    乗り通した実時間」があるものは、推定より常にそちらを使う。
     #    （tools/fetch_jr_times.py が data/jr_times.json を作る）
-    real_path = os.path.join(ROOT, "data", "jr_times.json")
-    if os.path.exists(real_path):
-        jr = json.load(open(real_path, encoding="utf-8"))
+    real_files = ["jr_times.json", "keio_times.json"]
+    real_paths = [os.path.join(ROOT, "data", f) for f in real_files]
+    real_paths = [p for p in real_paths if os.path.exists(p)]
+    if real_paths:
+        jr = {"segments": [], "pairs": []}
+        for rp in real_paths:
+            d = json.load(open(rp, encoding="utf-8"))
+            src = os.path.basename(rp)
+            for x in d.get("segments", []):
+                x["src"] = src
+            jr["segments"].extend(d.get("segments", []))
+            jr["pairs"].extend(d.get("pairs", []))
+            print(f"  実測を読み込み: {os.path.basename(rp)}"
+                  f"（区間 {len(d.get('segments', []))} / 列車 {d.get('trains', '?')} 本）")
         bynorm = {}
         for o in stations:
             bynorm.setdefault(norm(o["name"]), o)
@@ -336,8 +358,7 @@ def main():
                 continue
             # 新幹線・特急・ライナーは別に料金が要る。おでかけの足として
             # 前提にしないので、経路には使わない。
-            k0 = pr.get("kind") or ""
-            if any(x in k0 for x in ("新幹線", "特急", "ライナー", "ホームライナー")):
+            if is_paid(pr.get("kind"), pr.get("src", "jr_times.json")):
                 continue
             oa, ob = bynorm.get(na), bynorm.get(nb_)
             if not oa or not ob:
@@ -365,7 +386,7 @@ def main():
         print(f"実測で置き換えた区間: {used}（新規 {newedge} / 推定より短かった {better}）"
               f" / 列車種別の系統 {len({x for ss in svc_lines.values() for x in ss})}")
     else:
-        print("（data/jr_times.json が無いので実測の上書きはしません）")
+        print("（実測のファイルが無いので上書きはしません）")
 
     names = sorted({L for e in edges.values() for L in e["lines"]})
     idx = {L: i for i, L in enumerate(names)}

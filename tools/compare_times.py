@@ -31,6 +31,17 @@ def gc_km(a, b):
         + math.cos(y1 * p) * math.cos(y2 * p) * math.sin((x2 - x1) * p / 2) ** 2))
 
 
+# 別に料金が要る列車（これらは経路に使わない）。会社によって呼び方が違う。
+#   JR … 新幹線・特急（あずさ、成田エクスプレス等）・ライナー
+#   京王 … 京王ライナーのみ。京王の「特急」は追加料金が要らない
+PAID_KINDS = {"jr_times.json": ("新幹線", "特急", "ライナー"),
+              "keio_times.json": ("ライナー",)}
+
+
+def is_paid(kind, src):
+    return any(x in (kind or "") for x in PAID_KINDS.get(src, ("新幹線", "特急", "ライナー")))
+
+
 def ambiguous_names():
     """全国に同名の駅が離れて存在する駅名を洗い出す。
        JR の時刻表は全国ぶんなので、たとえば高崎線の「井野」（群馬）を
@@ -62,7 +73,15 @@ def ambiguous_names():
 def load():
     st = json.load(open(os.path.join(ROOT, "data", "stations.json"), encoding="utf-8"))
     rt = json.load(open(os.path.join(ROOT, "data", "routing.json"), encoding="utf-8"))
-    jr = json.load(open(os.path.join(ROOT, "data", "jr_times.json"), encoding="utf-8"))
+    jr = {"trains": 0, "pairs": []}
+    for f in ("jr_times.json", "keio_times.json"):
+        p = os.path.join(ROOT, "data", f)
+        if os.path.exists(p):
+            d = json.load(open(p, encoding="utf-8"))
+            jr["trains"] += d.get("trains", 0)
+            for x in d.get("pairs", []):
+                x["src"] = f
+            jr["pairs"].extend(d.get("pairs", []))
     return st, rt, jr
 
 
@@ -125,8 +144,8 @@ def main():
                 skipped["同じ駅（山手線などの一周）"] += 1; continue
             # 新幹線と特急は別に特急券が要る。おでかけの足として前提にしないので
             # アプリは経路に使わない。比較からも外す。
-            if p["kind"] and ("新幹線" in p["kind"] or "特急" in p["kind"]):
-                skipped["新幹線・特急（別料金なのでアプリは使わない）"] += 1; continue
+            if is_paid(p.get("kind"), p.get("src", "jr_times.json")):
+                skipped["別料金の列車（新幹線・特急・ライナー）"] += 1; continue
             d = dist.get(b["id"])
             if d is None:
                 continue
