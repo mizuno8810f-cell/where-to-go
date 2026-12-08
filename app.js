@@ -197,7 +197,9 @@ const SCORE_KEYS = ["drinking","gourmet","cafe","shopping","entertainment","natu
 const AREA_LABEL = ["東京", "神奈川"];
 const BASE_DEFAULT = "1130208"; // 新宿
 // 検索条件のデフォルト値（ホームに戻ると常にこの状態に戻す）
-const DEFAULT_HF = { priority: "standard", timeOn: true, timeMin: 0, timeMax: 60, timePerBase: false, timeRanges: {}, history: "prefer" };
+// baseInclude: 出発駅そのものを行き先の候補に入れるか（駅idごと）。
+//   既定は入れない。所要時間0分の自駅が「近い順」の先頭に出てしまうため。
+const DEFAULT_HF = { priority: "standard", timeOn: true, timeMin: 0, timeMax: 60, timePerBase: false, timeRanges: {}, history: "prefer", baseInclude: {} };
 
 // 隣接駅グラフは data/adjacency.json から起動時に読み込む
 let ADJ = {};
@@ -1946,17 +1948,25 @@ function App() {
     }).filter(Boolean)
   ), [bases, timeMaps, hf]);
 
+  // 候補から外す出発駅の名前（「候補に入れる」を選んでいない駅）
+  const excludedBaseNames = useMemo(() => {
+    const out = new Set();
+    bases.filter(Boolean).forEach((b) => {
+      if (hf.baseInclude && hf.baseInclude[b]) return;
+      const st = stations.find((x) => x.id === b);
+      if (st) out.add(st.name);
+    });
+    return out;
+  }, [stations, bases, hf.baseInclude]);
+
   const candidates = useMemo(() => {
     const filtered = applyHard(stations, hf, timeFilters, hardWishes, mainWish, companion);
-    // 出発駅そのものは行き先にならない（所要時間0分で一覧の先頭に出てしまう）。
-    // 同名の別路線も、出発駅と同じ街なので外す。
-    const homeNames = new Set(bases.filter(Boolean)
-      .map((b) => { const s = stations.find((x) => x.id === b); return s ? s.name : null; })
-      .filter(Boolean));
-    const away = filtered.filter((st) => !homeNames.has(st.name));
+    // 出発駅そのものは既定で行き先から外す（所要時間0分で一覧の先頭に出てしまう）。
+    // 「この駅も候補に入れる」を選んだ駅だけは残す。同名の別路線も同じ街なので同じ扱い。
+    const away = filtered.filter((st) => !excludedBaseNames.has(st.name));
     // 同名駅（路線違い）は、一番早く着ける1件だけを候補に残す
     return dedupeByName(away, (st) => { const m = maxTime(st); return m == null ? Infinity : m; });
-  }, [stations, hf, timeFilters, hardWishes, mainWish, companion, bases]);
+  }, [stations, hf, timeFilters, hardWishes, mainWish, companion, bases, excludedBaseNames]);
   const count = candidates.length;
   const hardWishKeyCount = Object.keys(hardWishes).length;
 
@@ -2050,7 +2060,8 @@ function App() {
           : { min: nextHf.timeMin, max: nextHf.timeMax };
         return { map: timeMaps[i] || {}, min: r.min, max: r.max };
       }).filter(Boolean);
-      const list = applyHard(stations, nextHf, tfs, nextWishes, mainWish, companion);
+      const list = applyHard(stations, nextHf, tfs, nextWishes, mainWish, companion)
+        .filter((st) => !excludedBaseNames.has(st.name));
       return dedupeByName(list, () => 0).length;
     };
     const out = [];
@@ -2122,7 +2133,7 @@ function App() {
     }
     // 実際に増えるものだけ、多い順に最大3件
     return out.filter((o) => o.n > count).sort((a, b) => b.n - a.n).slice(0, 3);
-  }, [count, stations, hf, hardWishes, bases, timeMaps, mainWish, companion]);
+  }, [count, stations, hf, hardWishes, bases, timeMaps, mainWish, companion, excludedBaseNames]);
   // 全駅（同名は1件に集約）。おまかせ＝出発駅/距離を無視して全駅から。
 
   // 所要時間：駅ごとに設定するトグル。ONにしたら各出発駅の範囲を現在の共通範囲で初期化。
@@ -2136,7 +2147,7 @@ function App() {
 
   // 条件を丸ごとリセット（デフォルト値へ）。出発駅も既定に戻す（Cookieは消さない）。
   const resetConditions = () => {
-    setHf({ ...DEFAULT_HF, timeRanges: {} });
+    setHf({ ...DEFAULT_HF, timeRanges: {}, baseInclude: {} });
     setHardWishes({}); setCompanion(""); setMainWish({}); setBases([BASE_DEFAULT]);
     setShown([]); setExcluded([]); setChosen(null); setDrawing(false);
     setListKeep(null); setListQ(""); setListArea("all"); setListSort("time"); setListNg([]);
@@ -2785,6 +2796,36 @@ function App() {
             <p style={{ fontFamily: SANS, fontSize: 11.5, color: C.muted, margin: "8px 0 0", lineHeight: 1.6 }}>
               複数のときは、<b>すべての出発駅から時間内に行ける場所</b>だけを候補にします（所要時間は各駅ぶん表示します）。
             </p>
+          )}
+          {/* 出発駅そのものを行き先にするか。既定は外す（所要時間0分で先頭に出るため）だが、
+              「地元で済ませたい」「友人の最寄りに行く」こともあるので選べるようにする。 */}
+          {bases.filter(Boolean).length > 0 && (
+            <div style={{
+              marginTop: 10, background: C.paperCard, border: `1px solid ${C.line}`,
+              borderRadius: 12, padding: "11px 13px",
+            }}>
+              <div style={{ fontFamily: SANS, fontSize: 12.5, fontWeight: 700, color: C.ink, marginBottom: 8 }}>
+                出発駅そのものも行き先の候補に入れる？
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                {bases.filter(Boolean).map((b) => {
+                  const st = stations.find((x) => x.id === b);
+                  const on = !!(hf.baseInclude && hf.baseInclude[b]);
+                  return (
+                    <Chip key={b} active={on} onClick={() => setHf((cur) => {
+                      const next = { ...(cur.baseInclude || {}) };
+                      if (next[b]) delete next[b]; else next[b] = true;
+                      return { ...cur, baseInclude: next };
+                    })}>
+                      {st ? st.name : "出発駅"}{on ? " を入れる" : " は入れない"}
+                    </Chip>
+                  );
+                })}
+              </div>
+              <p style={{ fontFamily: SANS, fontSize: 11.5, color: C.muted, margin: "8px 0 0", lineHeight: 1.6 }}>
+                既定では入れません。入れると所要時間0分でいちばん近い候補として出ます。
+              </p>
+            </div>
           )}
           <div style={{ height: 18 }} />
 
