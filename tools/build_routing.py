@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""所要時間の経路データ（data/routing.json）を作る。
+
+背景
+  これまでは data/adjacency.json の駅間時間を単純に足していた。駅間時間そのものは
+  正しいのだが、次の3つが抜けていて、近距離は短すぎ・遠距離は長すぎになっていた。
+
+    ① 乗換の時間と待ち時間が0だった
+    ② 急行・快速・特急が考慮されず、全区間が各駅停車だった
+    ③ 路線が途中で途切れていた（46/119路線）。間の駅がデータに無く橋渡しも無いため、
+       たとえば新宿から町田へ小田急で直通できず、遠回りの経路しか出せなかった
+
+  国土数値情報（国土交通省）の鉄道データ N02 には、全国の駅の座標・路線名・運営会社が
+  入っている。これを使って①②③を解消する。
+
+やること
+  1. N02 をダウンロードし、手持ちの1518駅に突き合わせる（表記ゆれを正規化して全件一致）
+  2. 駅ごとの「乗っている路線」を確定する → 乗換が数えられる
+  3. 途切れている路線を、駅の座標とその路線の実績速度でつなぐ
+  4. 国土数値情報は「線路名称」なので、実際に乗る「運転系統」（湘南新宿ラインなど）を足す
+  5. 同一路線を一定距離以上走る主要駅どうしを、速達列車として直結する
+
+出典: 国土数値情報（鉄道データ N02-25）国土交通省
+使い方: python3 tools/build_routing.py
+"""
+import json, os, sys, math, re, zipfile, collections, statistics, unicodedata
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CACHE = os.path.join(ROOT, ".cache")
+N02_URL = "https://nlftp.mlit.go.jp/ksj/gml/data/N02/N02-25/N02-25_GML.zip"
+N02_ZIP = os.path.join(CACHE, "N02-25_GML.zip")
+STATION_GEOJSON = "N02-25_GML/UTF-8/N02-25_Station.geojson"
+OUT = os.path.join(ROOT, "data", "routing.json")
+
+# ---- 調整つまみ（実所要時間15件との誤差が最小になる値）-------------------
+TRANSFER_MIN = 5      # 乗換1回の加算（ホーム間の徒歩＋待ち）
+EXPRESS_MIN_KM = 16   # これ以上の距離を同一路線で走るとき、速達列車を考える
+EXPRESS_MAX_KMH = 70  # 速達の表定速度の上限
+EXPRESS_RATE = 1.4    # 速達は各停の何倍の表定速度か
+DETOUR = 1.18         # 直線距離 → 線路距離のおおよその係数
+KANTO = (138.6, 140.9, 34.7, 36.9)   # 経度min,max 緯度min,max
+
+# 新幹線はおでかけの足にしない（運賃が別格）
+def is_excluded(line):
+    return "新幹線" in line
+
+# 速達列車があるのは本線系。地下鉄・路面電車・モノレールは原則すべて各駅停車。
+NO_EXPRESS = ("東京地下鉄|", "東京都|", "横浜市|", "東京モノレール|", "ゆりかもめ|",
+              "東京臨海高速鉄道|", "埼玉新都市交通|", "千葉都市モノレール|",
+              "多摩都市モノレール|", "舞浜リゾートライン|", "横浜シーサイドライン|",
+              "江ノ島電鉄|")
+
+# 国土数値情報は「線路名称」なので、実際に乗る「運転系統」が存在しない。
+# 東京駅に中央線が無い、湘南新宿ラインが無い、など実感と大きくズレるので足す。
+SERVICES = {
+ "JR|湘南新宿ライン": "大宮(埼玉) 浦和 赤羽 池袋 新宿 渋谷 恵比寿 大崎 西大井 武蔵小杉 "
+                      "横浜 戸塚 大船 藤沢 辻堂 茅ケ崎 平塚 小田原 北鎌倉 鎌倉 逗子",
+ "JR|埼京線": "大宮(埼玉) 与野本町 北戸田 戸田公園 浮間舟渡 赤羽 池袋 新宿 渋谷 大崎 "
+              "大井町 東京テレポート 国際展示場 新木場",
+ "JR|上野東京ライン": "大宮(埼玉) 赤羽 上野 東京 品川 川崎 横浜 戸塚 大船 藤沢 平塚 小田原",
+ "JR|横須賀・総武快速線": "久里浜 逗子 鎌倉 北鎌倉 大船 戸塚 横浜 武蔵小杉 品川 東京 "
+                          "錦糸町 船橋 津田沼 稲毛 千葉",
+ "JR|中央線快速": "東京 神田 御茶ノ水 四ツ谷 新宿 中野 高円寺 阿佐ケ谷 荻窪 吉祥寺 三鷹 "
+                  "武蔵小金井 国分寺 立川 日野 八王子 高尾",
+}
+
+
+def norm(s):
+    """駅名の表記ゆれを吸収する（ヶ/ケ、全角、括弧つきの補足）"""
+    s = unicodedata.normalize("NFKC", s)
+    s = re.sub(r"[（(〈\[].*?[）)〉\]]", "", s)
+    return s.replace("ヶ", "ケ").strip()
+
+
+def great_circle_km(a, b):
+    (x1, y1), (x2, y2) = a, b
+    R, p = 6371.0, math.pi / 180
+    return 2 * R * math.asin(math.sqrt(
+        math.sin((y2 - y1) * p / 2) ** 2
+        + math.cos(y1 * p) * math.cos(y2 * p) * math.sin((x2 - x1) * p / 2) ** 2))
+
+
+def download():
+    os.makedirs(CACHE, exist_ok=True)
+    if os.path.exists(N02_ZIP) and os.path.getsize(N02_ZIP) > 1_000_000:
+        print(f"キャッシュを使います: {N02_ZIP}")
+        return
+    print(f"国土数値情報をダウンロード中: {N02_URL}")
+    urllib.request.urlretrieve(N02_URL, N02_ZIP)
+    print(f"  {os.path.getsize(N02_ZIP):,} バイト")
+
+
+def load_n02():
+    with zipfile.ZipFile(N02_ZIP) as z:
+        data = json.loads(z.read(STATION_GEOJSON).decode("utf-8"))
+    out = []
+    for f in data["features"]:
+        g = f["geometry"]
+        c = g["coordinates"]
+        if g["type"] == "LineString":
+            lon = sum(p[0] for p in c) / len(c)
+            lat = sum(p[1] for p in c) / len(c)
+        else:
+            lon, lat = c[0], c[1]
+        if not (KANTO[0] < lon < KANTO[1] and KANTO[2] < lat < KANTO[3]):
+            continue
+        p = f["properties"]
+        line = f'{p["N02_004"]}|{p["N02_003"]}'
+        if is_excluded(line):
+            continue
+        out.append({"name": p["N02_005"], "line": line, "lon": lon, "lat": lat})
+    print(f"関東圏の駅フィーチャ: {len(out)}")
+    return out
+
+
+def resolve_positions(n02, stations, neighbours):
+    """手持ちの駅に座標と路線を割り当てる。
+       同名異駅（東京の小川町と埼玉の小川町など）があるので、
+       隣接駅との距離が最小になる候補を反復で選ぶ。"""
+    byname = collections.defaultdict(list)
+    for k in n02:
+        byname[norm(k["name"])].append(k)
+
+    spots = {}
+    for n, fs in byname.items():
+        ss = []
+        for f in fs:
+            pt = (f["lon"], f["lat"])
+            for s in ss:
+                if great_circle_km(s["pt"], pt) < 1.2:
+                    s["pts"].append(pt); s["lines"].add(f["line"]); break
+            else:
+                ss.append({"pt": pt, "pts": [pt], "lines": {f["line"]}})
+        for s in ss:
+            s["pt"] = (sum(p[0] for p in s["pts"]) / len(s["pts"]),
+                       sum(p[1] for p in s["pts"]) / len(s["pts"]))
+        spots[n] = ss
+
+    missing = [o["name"] for o in stations if norm(o["name"]) not in spots]
+    if missing:
+        print(f"⚠ 国土数値情報に見つからない駅 {len(missing)}: {' '.join(missing[:20])}")
+    cand = {o["id"]: spots.get(norm(o["name"]), []) for o in stations}
+    pos = {i: (c[0]["pt"] if c else None) for i, c in cand.items()}
+    amb = [i for i, c in cand.items() if len(c) > 1]
+    for _ in range(12):
+        moved = 0
+        for i in amb:
+            ns = [pos[j] for j in neighbours[i] if pos.get(j)]
+            if not ns:
+                continue
+            best = min(cand[i], key=lambda s: sum(great_circle_km(s["pt"], p) for p in ns))
+            if best["pt"] != pos[i]:
+                pos[i] = best["pt"]; moved += 1
+        if not moved:
+            break
+    print(f"同名の候補が複数あった駅: {len(amb)}（隣接駅との距離で確定）")
+    lines = {}
+    for i, c in cand.items():
+        if not c:
+            lines[i] = set(); continue
+        s = min(c, key=lambda s: great_circle_km(s["pt"], pos[i]))
+        lines[i] = set(s["lines"])
+    return pos, lines
+
+
+def main():
+    stations = json.load(open(os.path.join(ROOT, "data", "stations.json"), encoding="utf-8"))
+    adj = json.load(open(os.path.join(ROOT, "data", "adjacency.json"), encoding="utf-8"))
+    byid = {o["id"]: o for o in stations}
+    byname = {o["name"]: o for o in stations}
+
+    base = {}
+    for u, lst in adj.items():
+        for v, w in lst:
+            k = tuple(sorted([u, v]))
+            base[k] = min(base.get(k, 99), w)
+    nb = collections.defaultdict(set)
+    for u, v in base:
+        nb[u].add(v); nb[v].add(u)
+
+    download()
+    pos, lines = resolve_positions(load_n02(), stations, nb)
+
+    # 運転系統を足す
+    for sv, names in SERVICES.items():
+        hit = 0
+        for n in names.split():
+            o = byname.get(n)
+            if o:
+                lines[o["id"]].add(sv); hit += 1
+        print(f"  運転系統 {sv}: {hit} 駅")
+
+    online = collections.defaultdict(set)
+    for i, ls in lines.items():
+        for L in ls:
+            online[L].add(i)
+
+    # 路線ごとの表定速度（その路線で実際に使われている駅間時間から）
+    speed = {}
+    for L, ss in online.items():
+        sp = [great_circle_km(pos[u], pos[v]) * DETOUR / (w / 60.0)
+              for (u, v), w in base.items() if u in ss and v in ss and w > 0 and pos[u] and pos[v]]
+        speed[L] = statistics.median(sp) if sp else 30.0
+    for sv in SERVICES:                      # 直通系統は実績が少ないので走る路線から
+        bs = [speed[L] for i in online[sv] for L in lines[i] if L not in SERVICES and L in speed]
+        if bs:
+            speed[sv] = statistics.median(bs)
+
+    # ③ 途切れている路線をつなぐ
+    def components(ss):
+        seen, out = set(), []
+        for s in ss:
+            if s in seen:
+                continue
+            c = {s}; seen.add(s); st = [s]
+            while st:
+                u = st.pop()
+                for v in nb[u]:
+                    if v in ss and v not in seen:
+                        seen.add(v); c.add(v); st.append(v)
+            out.append(c)
+        return out
+
+    added = []
+    for L, ss in online.items():
+        ss = {s for s in ss if pos.get(s)}
+        if len(ss) < 2:
+            continue
+        cs = components(ss)
+        while len(cs) > 1:
+            d, a, b, i, j = min(
+                ((great_circle_km(pos[a], pos[b]), a, b, i, j)
+                 for i in range(len(cs)) for j in range(i + 1, len(cs))
+                 for a in cs[i] for b in cs[j]), key=lambda x: x[0])
+            v = speed[L] if speed[L] > 5 else 30.0
+            added.append((a, b, max(1, round(d * DETOUR / v * 60)), L))
+            cs[i] |= cs[j]; cs.pop(j); nb[a].add(b); nb[b].add(a)
+    print(f"途切れていた路線をつないだ区間: {len(added)}")
+
+    edges = {}
+    def put(u, v, w, L):
+        k = tuple(sorted([u, v]))
+        e = edges.setdefault(k, {"w": w, "lines": set()})
+        e["w"] = min(e["w"], w); e["lines"].add(L)
+    for (u, v), w in base.items():
+        sh = lines[u] & lines[v]
+        for L in (sh or {"*"}):
+            put(u, v, w, L)
+    for a, b, w, L in added:
+        put(a, b, w, L)
+
+    # ⑤ 速達列車：同一路線で一定距離以上離れた主要駅どうしを直結
+    import heapq
+    line_g = collections.defaultdict(lambda: collections.defaultdict(list))
+    for (u, v), e in edges.items():
+        d = great_circle_km(pos[u], pos[v]) * DETOUR if pos.get(u) and pos.get(v) else 0
+        for L in e["lines"]:
+            line_g[L][u].append((v, e["w"], d)); line_g[L][v].append((u, e["w"], d))
+    express = []
+    for L, g in line_g.items():
+        if L == "*" or L.startswith(NO_EXPRESS):
+            continue
+        v_exp = min(EXPRESS_MAX_KMH, speed.get(L, 30.0) * EXPRESS_RATE)
+        majors = [s for s in g if byid[s]["searchPriority"] <= 2]
+        for src in majors:
+            dd = {src: (0.0, 0.0)}; pq = [(0.0, 0.0, src)]
+            while pq:
+                t, d, u = heapq.heappop(pq)
+                if (t, d) > dd.get(u, (1e9, 0)):
+                    continue
+                for v, w, dk in g[u]:
+                    n = (t + w, d + dk)
+                    if n[0] < dd.get(v, (1e9, 0))[0]:
+                        dd[v] = n; heapq.heappush(pq, (n[0], n[1], v))
+            for dst in majors:
+                if dst <= src or dst not in dd:
+                    continue
+                t, d = dd[dst]
+                if d < EXPRESS_MIN_KM:
+                    continue
+                fast = round(d / v_exp * 60)
+                if fast < t - 1:
+                    express.append((src, dst, fast, L))
+    for a, b, w, L in express:
+        put(a, b, w, L)
+    print(f"速達列車として直結した区間: {len(express)}")
+
+    names = sorted({L for e in edges.values() for L in e["lines"]})
+    idx = {L: i for i, L in enumerate(names)}
+    out = {
+        "source": "国土数値情報（鉄道データ N02-25）国土交通省",
+        "transferMinutes": TRANSFER_MIN,
+        "lines": names,
+        "stationLines": {i: sorted(idx[L] for L in ls if L in idx)
+                         for i, ls in lines.items() if ls},
+        "edges": [[u, v, e["w"], sorted(idx[L] for L in e["lines"])]
+                  for (u, v), e in sorted(edges.items())],
+    }
+    json.dump(out, open(OUT, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
+    print(f"\n書き込みました: {OUT}")
+    print(f"  路線 {len(names)} / 駅 {len(out['stationLines'])} / 区間 {len(out['edges'])}"
+          f" / {os.path.getsize(OUT):,} バイト")
+
+
+if __name__ == "__main__":
+    main()

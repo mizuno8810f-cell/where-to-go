@@ -191,7 +191,7 @@ function Logo({ size = 34 }) {
    データ（東京・神奈川・埼玉・千葉 1518レコード＝重複排除後1515駅 / おでかけ先ネットワーク v2）
    RAW: i=id, n=駅名, p=県(0東京/1神奈川), r=searchPriority,
         f=dateFeature, s=dateScores(下記SCORE_KEYS順の19値)
-   ADJ: 隣接駅グラフ（所要時間の経路計算用）
+   ROUTE: 経路データ（所要時間と乗換回数の計算用）
    ============================================================ */
 const SCORE_KEYS = ["drinking","gourmet","cafe","shopping","entertainment","nature","walk","scenery","nightView","indoor","outdoor","rainyDay","active","relax","romantic","unique","lateNight","fullDay","shortStay"];
 const AREA_LABEL = ["東京", "神奈川"];
@@ -202,8 +202,10 @@ const BASE_DEFAULT = "1130208"; // 新宿
 // baseInclude:   オンのとき、駅ごとに入れる／入れないを持つ（駅id→true）。
 const DEFAULT_HF = { priority: "standard", timeOn: true, timeMin: 0, timeMax: 60, timePerBase: false, timeRanges: {}, history: "prefer", baseIncludeOn: false, baseInclude: {} };
 
-// 隣接駅グラフは data/adjacency.json から起動時に読み込む
-let ADJ = {};
+/* 経路データは data/routing.json から起動時に読み込む。
+   駅ごとに「乗っている路線」を持ち、路線が変わるときだけ乗換時間を足す。
+   tools/build_routing.py が国土数値情報（国土交通省）から作る。 */
+let ROUTE = null;      // { transferMinutes, lines[], G: {駅: [[相手,分,路線],...]}, SL: {駅:[路線...]} }
 
 // 駅データは data/stations.json から起動時に読み込む（各駅=1オブジェクト）
 let DEFAULT_STATIONS = [];
@@ -474,24 +476,58 @@ const setMotionEnabled = (v) => setCookie(MOTION_COOKIE, v ? "1" : "0", 365);
 
 // 出発駅からの所要時間（隣接グラフのダイクストラ・概算／乗換ペナルティなし）
 // dist = 乗車時間の合計（分）, hops = 経由する駅数。hops は「表示時間と実際のズレ」の目安に使う。
-function shortestTimes(sourceId) {
-  const dist = { [sourceId]: 0 };
-  const hops = { [sourceId]: 0 };
-  const done = {};
-  const pq = [[0, sourceId]];
-  while (pq.length) {
-    let mi = 0;
-    for (let i = 1; i < pq.length; i++) if (pq[i][0] < pq[mi][0]) mi = i;
-    const [d, u] = pq.splice(mi, 1)[0];
-    if (done[u]) continue;
-    done[u] = true;
-    const ns = ADJ[u] || [];
-    for (const [v, w] of ns) {
-      const nd = d + w;
-      if (dist[v] == null || nd < dist[v]) { dist[v] = nd; hops[v] = (hops[u] || 0) + 1; pq.push([nd, v]); }
+/* 小さな二分ヒープ。駅×路線の状態を扱うので、線形探索だと遅すぎる。 */
+function Heap() { this.a = []; }
+Heap.prototype.push = function (x) {
+  const a = this.a; a.push(x);
+  let i = a.length - 1;
+  while (i > 0) { const p = (i - 1) >> 1; if (a[p][0] <= a[i][0]) break; const t = a[p]; a[p] = a[i]; a[i] = t; i = p; }
+};
+Heap.prototype.pop = function () {
+  const a = this.a, top = a[0], last = a.pop();
+  if (a.length) {
+    a[0] = last;
+    let i = 0;
+    for (;;) {
+      const l = i * 2 + 1, r = l + 1; let m = i;
+      if (l < a.length && a[l][0] < a[m][0]) m = l;
+      if (r < a.length && a[r][0] < a[m][0]) m = r;
+      if (m === i) break;
+      const t = a[m]; a[m] = a[i]; a[i] = t; i = m;
     }
   }
-  return { dist, hops };
+  return top;
+};
+
+/* 出発駅から各駅への所要時間と乗換回数。
+   状態を「駅＋いま乗っている路線」にして、路線が変わるときだけ乗換時間を足す。
+   同じ所要時間なら乗換が少ないほうを選ぶ。 */
+function shortestTimes(sourceId) {
+  const dist = {}, tr = {};
+  if (!ROUTE) return { dist, tr };
+  const TR = ROUTE.transferMinutes;
+  const best = new Map();                 // "駅|路線" → 所要時間
+  const h = new Heap();
+  const start = ROUTE.SL[sourceId] || [-1];
+  for (const L of start) { best.set(sourceId + "|" + L, 0); h.push([0, 0, sourceId, L]); }
+  dist[sourceId] = 0; tr[sourceId] = 0;
+  while (h.a.length) {
+    const [d, t, u, L] = h.pop();
+    if (d > (best.get(u + "|" + L) ?? Infinity)) continue;
+    if (dist[u] == null || d < dist[u] || (d === dist[u] && t < tr[u])) { dist[u] = d; tr[u] = t; }
+    const ns = ROUTE.G[u];
+    if (!ns) continue;
+    for (let i = 0; i < ns.length; i++) {
+      const v = ns[i][0], w = ns[i][1], M = ns[i][2];
+      const change = M !== L;
+      const nd = d + w + (change ? TR : 0);
+      const nt = t + (change ? 1 : 0);
+      const key = v + "|" + M;
+      const cur = best.get(key);
+      if (cur == null || nd < cur) { best.set(key, nd); h.push([nd, nt, v, M]); }
+    }
+  }
+  return { dist, tr };
 }
 
 /* 「今日のメインは？」の4択。細かい気分19個のうち「何をするか」系12個を
@@ -671,10 +707,9 @@ function cautionNotes(st, hops, withStay) {
   if (!text) {
     out.push("この駅は情報がほとんどありません。何があるかは行ってみてのお楽しみです。");
   }
-  if (hops != null && hops >= 10) {
-    // 表示時間は「各駅の乗車時間の合計」なので、急行を使えば短く、乗換が多ければ長くなる。
-    // 路線データに路線名が無く乗換回数は出せないため、ズレる可能性だけを伝える。
-    out.push("出発駅から10駅以上離れています。表示の時間は各駅の乗車時間を足した概算で、急行や乗換を考えていません。実際の所要時間は経路によって大きく変わるので、出発前に調べてください。");
+  if (hops != null && hops >= 2) {
+    // 乗換が増えるほど、待ち時間や歩く距離で表示より長くかかりやすい。
+    out.push(`乗換が${hops}回あります。表示の時間は標準的な乗換時間で計算した概算なので、時間帯や乗り場の位置によって前後します。`);
   }
   const kw = SEASON_KW.find((k) => text.indexOf(k) >= 0);
   if (kw) out.push(`「${kw}」が見どころの街です。時期を外すと静かかもしれません。`);
@@ -1906,14 +1941,14 @@ function App() {
   const removeBase = (i) => setBasesAndSave(bases.filter((_, j) => j !== i));
 
   // 各出発駅からの所要時間マップ（出発駅が変わった時だけ再計算）
-  const routeMaps = useMemo(() => bases.map((b) => (b ? shortestTimes(b) : { dist: {}, hops: {} })), [bases]);
+  const routeMaps = useMemo(() => bases.map((b) => (b ? shortestTimes(b) : { dist: {}, tr: {} })), [bases]);
   const timeMaps = useMemo(() => routeMaps.map((r) => r.dist), [routeMaps]);
-  // 経由駅数（最も多く経由する出発駅のもの）。表示時間とのズレを注意書きで伝えるのに使う。
+  // 乗換回数（最も多く乗り換える出発駅のもの）。カードと注意書きに出す。
   const maxHops = (st) => {
     let m = null;
     for (let i = 0; i < bases.length; i++) {
       if (!bases[i]) continue;
-      const h = routeMaps[i].hops[st.id];
+      const h = routeMaps[i].tr[st.id];
       if (h == null) return null;
       if (m == null || h > m) m = h;
     }
@@ -2667,6 +2702,16 @@ function App() {
                 </div>
               ))}
             </div>
+            <div style={{ height: 16 }} />
+            {/* 所要時間の作り方と出典。国土数値情報は利用時に出典の明示が要る。 */}
+            <div style={{ fontFamily: MONO, fontSize: 11, letterSpacing: 2, color: C.signal, fontWeight: 700, marginBottom: 8 }}>所要時間について</div>
+            <p style={{ fontFamily: SANS, fontSize: 12.5, color: C.inkSoft, margin: "0 0 6px", lineHeight: 1.7 }}>
+              乗換の時間（1回 {ROUTE ? ROUTE.transferMinutes : 5} 分）と、急行・快速などの速達列車を考えた概算です。
+              時間帯によって走る列車が変わるので、実際とは数分ずれます。出発前に乗換案内で確かめてください。
+            </p>
+            <p style={{ fontFamily: SANS, fontSize: 11.5, color: C.muted, margin: 0, lineHeight: 1.6 }}>
+              路線と駅の位置：{ROUTE ? ROUTE.source : "国土数値情報（鉄道データ）国土交通省"}
+            </p>
             <div style={{ height: 16 }} />
             <Btn onClick={() => setHowToOpen(false)}>とじる</Btn>
           </div>
@@ -4204,11 +4249,20 @@ const BUILD_Q = (typeof window !== "undefined" && window.__BUILD__) ? ("?v=" + w
 /* エントリポイント：外部 JSON を読み込んでから描画 */
 async function boot() {
   try {
-    const [stationsData, adjData] = await Promise.all([
+    const [stationsData, routeData] = await Promise.all([
       fetch("data/stations.json" + BUILD_Q).then((r) => r.json()),
-      fetch("data/adjacency.json" + BUILD_Q).then((r) => r.json()),
+      fetch("data/routing.json" + BUILD_Q).then((r) => r.json()),
     ]);
-    ADJ = adjData;
+    // 経路探索しやすい形に展開する（駅 → [[相手, 分, 路線], ...]）
+    const G = {};
+    for (const [u, v, w, ls] of routeData.edges) {
+      for (const L of ls) {
+        (G[u] || (G[u] = [])).push([v, w, L]);
+        (G[v] || (G[v] = [])).push([u, w, L]);
+      }
+    }
+    ROUTE = { transferMinutes: routeData.transferMinutes, lines: routeData.lines,
+              source: routeData.source, G, SL: routeData.stationLines };
     DEFAULT_STATIONS = stationsData.map((s) => ({
       id: s.id,
       name: s.name,
@@ -4223,7 +4277,7 @@ async function boot() {
     }));
   } catch (e) {
     document.getElementById("root").textContent =
-      "データの読み込みに失敗しました（data/stations.json / data/adjacency.json）。";
+      "データの読み込みに失敗しました（data/stations.json / data/routing.json）。";
     throw e;
   }
   ReactDOM.createRoot(document.getElementById("root")).render(

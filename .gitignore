@@ -10,3 +10,6 @@ __pycache__/
 config.js
 .env
 .env.local
+
+# 国土数値情報のダウンロードキャッシュ（tools/build_routing.py）
+.cache/
