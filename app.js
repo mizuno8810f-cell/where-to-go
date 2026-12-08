@@ -57,11 +57,16 @@ function buildShareCanvas({ heading, sub, items, note }) {
   const dpr = 2;
   const pad = 36;
   const shown = items.slice(0, SHARE_MAX);
-  const twoCol = shown.length > 20;
+  // 出発駅が複数あると所要時間を駅ごとに縦に並べるので、行が高くなり幅も要る。
+  // そのときは2列にせず1列にする。
+  const maxTimeLines = shown.reduce((m, it) => Math.max(m, (it.times || []).length), 0);
+  const multi = maxTimeLines > 1;
+  const twoCol = shown.length > 20 && !multi;
   const withFeature = shown.length <= 12;
   const gap = 10;
   const colW = twoCol ? (SHARE_W - pad * 2 - 18) / 2 : SHARE_W - pad * 2;
-  const rowH = (withFeature ? 74 : 46) + gap;
+  const timesH = multi ? 10 + maxTimeLines * 20 : 0;
+  const rowH = Math.max(withFeature ? 74 : 46, timesH) + gap;
   const rowsPerCol = twoCol ? Math.ceil(shown.length / 2) : shown.length;
   const headH = 158;
   const footH = 84;
@@ -110,20 +115,26 @@ function buildShareCanvas({ heading, sub, items, note }) {
     const numW = 26;
     ctx.fillText(String(i + 1), ix, y + (withFeature ? 29 : 29));
 
-    ctx.fillStyle = C.signalDim;
-    ctx.font = `700 15px ${MONO}`;
-    const tw = it.time ? ctx.measureText(it.time).width : 0;
-    if (it.time) ctx.fillText(it.time, x + colW - 14 - tw, y + 29);
+    // 所要時間。出発駅が1つなら右に1行、複数なら「駅名 ○分」を縦に並べる。
+    let tw = 0;
+    const lines = it.times && it.times.length ? it.times : (it.time ? [it.time] : []);
+    if (lines.length) {
+      ctx.font = lines.length > 1 ? `700 14px ${SANS}` : `700 15px ${MONO}`;
+      lines.forEach((t) => { tw = Math.max(tw, ctx.measureText(t).width); });
+      ctx.fillStyle = C.signalDim;
+      const top = lines.length > 1 ? y + 26 : y + 29;
+      lines.forEach((t, k) => ctx.fillText(t, x + colW - 14 - ctx.measureText(t).width, top + k * 20));
+    }
 
     ctx.fillStyle = C.ink;
     ctx.font = `800 ${withFeature ? 23 : 20}px ${SANS}`;
-    const nameMax = colW - 28 - numW - (tw ? tw + 12 : 0);
+    const nameMax = colW - 28 - numW - (tw ? tw + 14 : 0);
     ctx.fillText(fitText(ctx, it.name, nameMax), ix + numW, y + 30);
 
     if (withFeature && it.feature) {
       ctx.fillStyle = C.muted;
       ctx.font = `400 16px ${SANS}`;
-      ctx.fillText(fitText(ctx, it.feature, colW - 28 - numW), ix + numW, y + 56);
+      ctx.fillText(fitText(ctx, it.feature, colW - 28 - numW - (lines.length > 1 ? tw + 14 : 0)), ix + numW, y + 56);
     }
   });
 
@@ -2205,17 +2216,32 @@ function App() {
         : `${hf.timeMin > 0 ? hf.timeMin + "〜" : ""}${hf.timeMax >= 120 ? "制限なし" : hf.timeMax + "分"}`;
     return `${b}から ${t} ・ ${n}件`;
   };
+  // 所要時間は各駅の乗車時間を足した概算なので、画像にもその断りを入れる
+  const shareNote = (n) => {
+    const over = n > SHARE_MAX ? `…ほか ${n - SHARE_MAX} 件　` : "";
+    return over + "※所要時間は乗換を考えない概算です";
+  };
+  // 出発駅が複数のときは「最大約○分」では、どの駅から何分か分からない。
+  // 駅ごとに「新宿 18分」の形で出す（多すぎると読めないので3駅まで）。
+  const sharePerBaseTimes = (st) => {
+    if (bases.filter(Boolean).length < 2) return null;
+    return stTimes(st).filter((x) => x.id).slice(0, 3)
+      .map((x) => `${x.name} ${x.t == null ? "経路なし" : x.t + "分"}`);
+  };
   const shareItems = (list) => list.map((st) => ({
     name: st.name,
-    time: hf.timeOn ? timeSummary(st) : null,
+    time: timeSummary(st),
+    times: sharePerBaseTimes(st),
     feature: (st.dateFeature || "").trim(),
   }));
   // 文章版。画像が見られない相手にも駅名だけは伝わるようにする
   const shareListText = (list) => {
     const n = list.length;
     const head = shareHeading(n) + `（${shareSub(n)}）`;
-    const lines = list.slice(0, 15).map((st, i) => (
-      `${i + 1}. ${st.name}${hf.timeOn ? `（${timeSummary(st)}）` : ""}`));
+    const lines = list.slice(0, 15).map((st, i) => {
+      const per = sharePerBaseTimes(st);
+      return `${i + 1}. ${st.name}（${per ? per.join(" / ") : timeSummary(st)}）`;
+    });
     if (n > 15) lines.push(`…ほか ${n - 15} 件`);
     return head + "\n" + lines.join("\n");
   };
@@ -2227,7 +2253,7 @@ function App() {
         heading: shareHeading(n),
         sub: shareSub(n),
         items: shareItems(list),
-        note: n > SHARE_MAX ? `…ほか ${n - SHARE_MAX} 件` : null,
+        note: shareNote(n),
       });
       const blob = await new Promise((res) => cv.toBlob(res, "image/png"));
       if (!blob) throw new Error("toBlob failed");
