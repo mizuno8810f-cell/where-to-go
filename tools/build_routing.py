@@ -35,14 +35,19 @@ STATION_GEOJSON = "N02-25_GML/UTF-8/N02-25_Station.geojson"
 OUT = os.path.join(ROOT, "data", "routing.json")
 
 # ---- 調整つまみ（実所要時間15件との誤差が最小になる値）-------------------
-TRANSFER_MIN = 5      # 乗換1回の加算（ホーム間の徒歩＋待ち）
+TRANSFER_MIN = 5      # 乗換1回の加算（ホーム間の徒歩＋待ち）。駅によらず一律。
+# 駅ごとに変える案（乗り入れ路線が多い駅ほど長くする。東京駅の上野東京ライン↔
+# 総武快速は地上と地下5階で実際10分前後かかる）は試して、やめた。
+# Yahoo乗換案内と比べた8件では平均誤差が 2.6分→1.5分 と良くなるが、
+# JR東日本の実時刻 12,492ペアでは「アプリのほうが長い（確実に過大）」が
+# 38%→51%、絶対値平均が 4.8分→5.9分 と悪化した。大きい方のデータを採る。
 EXPRESS_MIN_KM = 16   # これ以上の距離を同一路線で走るとき、速達列車を考える
 # 速達の表定速度の上限。JR東日本の実時刻 7,684件（16km以上を直通した列車）から
 # 求めた値。全種別の中央値 47.6 km/h、快速系の中央値 46.5、特別快速 61.1。
 # 実際に確かめられる例とも合う（小田急 新宿→小田原 快速急行 82.5km を 90分＝55km/h、
 # 中央線 新宿→高尾 特快 42.8km を 45分＝57km/h）。
-EXPRESS_MAX_KMH = 55
-EXPRESS_RATE = 1.4    # 速達は各停の何倍の表定速度か（上限に当たることが多い）
+EXPRESS_MAX_KMH = 62
+EXPRESS_RATE = 1.6    # 速達は各停の何倍の表定速度か（上限に当たることが多い）
 DETOUR = 1.18         # 直線距離 → 線路距離のおおよその係数
 KANTO = (138.6, 140.9, 34.7, 36.9)   # 経度min,max 緯度min,max
 
@@ -208,6 +213,49 @@ def ambiguous_station_names():
     return bad
 
 
+def _observed_line_speed(stations, lines, pos):
+    """実測の時刻表から、路線ごとに実際に出ている最高の表定速度（km/h）を出す。
+
+    速達の見積もりの上限として使う。1本の列車が EXPRESS_MIN_KM 以上を
+    乗り通した記録だけを見るので、乗り継ぎの待ち時間は入っていない。
+    別料金の列車（新幹線・特急・ライナー）は除く。
+    """
+    bynorm = {}
+    for o in stations:
+        bynorm.setdefault(norm(o["name"]), o)
+    amb = ambiguous_station_names()
+    best, why = {}, {}
+    for f in ("jr_times.json", "keio_times.json"):
+        path = os.path.join(ROOT, "data", f)
+        if not os.path.exists(path):
+            continue
+        for pr in json.load(open(path, encoding="utf-8")).get("pairs", []):
+            na, nb_ = norm(pr["from"]), norm(pr["to"])
+            if na == nb_ or not pr.get("min"):
+                continue
+            if f in NATIONWIDE and (na in amb or nb_ in amb):
+                continue
+            if is_paid(pr.get("kind"), f):
+                continue
+            oa, ob = bynorm.get(na), bynorm.get(nb_)
+            if not oa or not ob:
+                continue
+            pa, pb = pos.get(oa["id"]), pos.get(ob["id"])
+            if not pa or not pb:
+                continue
+            d = great_circle_km(pa, pb) * DETOUR
+            if d < EXPRESS_MIN_KM:
+                continue
+            kmh = d / (pr["min"] / 60.0)
+            for L in lines[oa["id"]] & lines[ob["id"]]:
+                if L.startswith("*|") or "#" in L:
+                    continue
+                if kmh > best.get(L, 0):
+                    best[L] = kmh
+                    why[L] = f'{pr["from"]}→{pr["to"]} {pr["min"]}分 [{pr.get("kind")}]'
+    return best, why
+
+
 def main():
     stations = json.load(open(os.path.join(ROOT, "data", "stations.json"), encoding="utf-8"))
     adj = json.load(open(os.path.join(ROOT, "data", "adjacency.json"), encoding="utf-8"))
@@ -292,7 +340,10 @@ def main():
             edges[k] = w
     for (u, v), w in base.items():
         sh = lines[u] & lines[v]
-        for L in (sh or {"*"}):
+        # どの路線にも乗っていない区間（連絡通路や、路線名が取れなかった所）は
+        # 1区間ごとに別の系統にする。まとめて1つの系統にすると、それらを乗換なしで
+        # 連続して使えてしまう（東京→三越前→東日本橋→錦糸町 を乗換0回で通っていた）。
+        for L in (sh or {f"*|{u}-{v}"}):
             put(u, v, w, L)
     def edge_min(u, v):
         k0, k1 = min(u, v), max(u, v)
@@ -301,17 +352,52 @@ def main():
     for a, b, w, L in added:
         put(a, b, w, L)
 
+    # ④-2 路線ごとの「実際に出ている最高の表定速度」
+    #
+    # 速達の速さを「各停の speed × 倍率」で見積もると、実際には速達列車が
+    # 走らない線路にも速達が生えてしまう。総武線（各駅停車の線路。快速は
+    # 別線路の総武快速線を走る）がそれで、秋葉原→千葉が各停の実際55分に
+    # 対して41分になり、大宮→千葉が実際93分のところ77分になっていた。
+    # そこで、実測の「1本の列車に乗り通した時間」から路線ごとの最高速度を
+    # 出し、推定の上限として使う。実測が無い路線は従来どおりの見積もり。
+    obs_speed, obs_why = _observed_line_speed(stations, lines, pos)
+    if obs_speed:
+        print(f"実測から最高速度が分かった路線: {len(obs_speed)}")
+        if os.environ.get("SHOW_OBS"):
+            for L in sorted(obs_speed, key=lambda x: -obs_speed[x]):
+                print(f"   {obs_speed[L]:5.1f} km/h  {L:32} ← {obs_why[L]}")
+
     # ⑤ 速達列車：同一路線で一定距離以上離れた主要駅どうしを直結
     import heapq
     line_g = collections.defaultdict(lambda: collections.defaultdict(list))
     for (u, v, L), w in edges.items():
         d = great_circle_km(pos[u], pos[v]) * DETOUR if pos.get(u) and pos.get(v) else 0
         line_g[L][u].append((v, w, d)); line_g[L][v].append((u, w, d))
+    # 速達を足すのは「運転系統」と、系統で表せていない路線だけにする。
+    # 国土数値情報の路線名は線路の名前（線路名称）なので、同じ線路の上を
+    # 各駅停車と快速の両方が走る。そこへ運転系統（総武快速線など）も足すと、
+    # 速い列車を二重に数えてしまう。例として総武線（各停の線路。快速は
+    # 総武快速線を走る）に速達が生え、秋葉原→本八幡が各停の実際26分に対して
+    # 17分になり、大宮→千葉が実際93分のところ77分になっていた。
+    # 運転系統と3駅以上を共有する路線は、系統の側に速達を任せる。
+    svc_stations = {sv: {i for i in online[sv]} for sv in SERVICES}
+    shadowed = set()
+    for L, ss in online.items():
+        if L in SERVICES:
+            continue
+        for sv, svs in svc_stations.items():
+            if len(ss & svs) >= 3:
+                shadowed.add(L); break
+    print(f"速達を運転系統に任せる路線: {len(shadowed)}")
+
     express = []
     for L, g in line_g.items():
-        if L == "*" or L.startswith(NO_EXPRESS):
+        if L.startswith("*|") or L.startswith(NO_EXPRESS) or L in shadowed:
             continue
         v_exp = min(EXPRESS_MAX_KMH, speed.get(L, 30.0) * EXPRESS_RATE)
+        if L in obs_speed:
+            # 実測がある路線は、実際に出ている速さを超えない
+            v_exp = min(v_exp, obs_speed[L])
         majors = [s for s in g if byid[s]["searchPriority"] <= 2]
         for src in majors:
             dd = {src: (0.0, 0.0)}; pq = [(0.0, 0.0, src)]

@@ -14,7 +14,7 @@
 出典: 京王電鉄 時刻表（https://transfer-train.navitime.biz/keio/）
 使い方: python3 tools/fetch_keio_times.py
 """
-import json, os, re, time, collections, unicodedata, hashlib, urllib.request, urllib.parse
+import json, os, re, time, collections, statistics, unicodedata, hashlib, urllib.request, urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "data", "keio_times.json")
@@ -58,6 +58,11 @@ def stop_class(stops):
     return "各停" if avg < 3.0 else ("快速" if avg < 5.0 else "速達")
 
 
+# 京王電鉄の路線。これ以外（都営新宿線など乗り入れ先）は取らない。
+KEIO_LINES = {"京王線", "京王新線", "井の頭線", "相模原線", "高尾線",
+              "競馬場線", "動物園線"}
+
+
 def main():
     stations = json.load(open(os.path.join(ROOT, "data", "stations.json"), encoding="utf-8"))
     rt = json.load(open(os.path.join(ROOT, "data", "routing.json"), encoding="utf-8"))
@@ -98,7 +103,9 @@ def main():
         except Exception as e:
             print(f"  ⚠ {n} lines: {e}"); continue
         for ln in lines.get("lines", []):
-            if "京王" not in ln.get("name", ""):
+            # 京王の路線だけを対象にする。路線名に「京王」が入らないものも多い
+            # （井の頭線・相模原線・高尾線・競馬場線・動物園線）ので、名前で持つ。
+            if ln.get("name", "") not in KEIO_LINES:
                 continue              # 乗り入れ先（都営新宿線など）は対象外
             for di in ln.get("directions", []):
                 url = f"{BASE}/timetable/{sid}/{ln['id']}/{di['id']}?lang=ja"
@@ -143,8 +150,7 @@ def main():
                 continue
             k0 = fixed[i][2]
             k = (a, b, (k0 + "/" + cls) if k0 in ("普通", "各駅停車") else k0)
-            if k not in seg or mins < seg[k]:
-                seg[k] = mins
+            seg.setdefault(k, []).append(mins)
         for i in range(len(fixed)):
             for j in range(i + 1, len(fixed)):
                 mins = fixed[j][1] - fixed[i][1]
@@ -154,7 +160,9 @@ def main():
                 if k not in pairs or mins < pairs[k]["min"]:
                     pairs[k] = {"min": mins, "kind": fixed[i][2]}
 
-    segs = [{"from": a, "to": b, "kind": k, "min": m} for (a, b, k), m in sorted(seg.items())]
+    # 区間の代表値は最小値ではなく中央値（最速どうしをつなぐと実在しない速さになる）
+    segs = [{"from": a, "to": b, "kind": k, "min": int(statistics.median(v))}
+            for (a, b, k), v in sorted(seg.items())]
     prs = [{"from": a, "to": b, "min": v["min"], "kind": v["kind"]} for (a, b), v in sorted(pairs.items())]
     json.dump({"source": "京王電鉄 時刻表 https://transfer-train.navitime.biz/keio/",
                "trains": used, "segments": segs, "pairs": prs},

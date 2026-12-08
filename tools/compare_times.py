@@ -103,7 +103,8 @@ def shortest(G, TR, SL, src):
             dist[u] = d; tr[u] = t
         for v, w, M in G.get(u, ()):
             ch = M != L
-            nd = d + w + (TR if ch else 0)
+            # 乗換は u 駅で起きる（u まで L で来て、u から M に乗る）
+            nd = d + w + (TR(u) if ch else 0)
             if nd < best.get((v, M), 1e9):
                 best[(v, M)] = nd; heapq.heappush(h, (nd, t + (1 if ch else 0), v, M))
     return dist, tr
@@ -117,7 +118,10 @@ def main():
     G = collections.defaultdict(list)
     for u, v, w, L in rt["edges"]:
         G[u].append((v, w, L)); G[v].append((u, w, L))
-    TR, SL = rt["transferMinutes"], rt["stationLines"]
+    TR0, SL = rt["transferMinutes"], rt["stationLines"]
+    # キーの型はグラフ（stationLines / edges）と同じにする
+    TRAT = rt.get("transferAt", {})
+    TR = lambda u: TRAT.get(u, TR0)
 
     # 出発駅ごとにまとめて計算する
     byfrom = collections.defaultdict(list)

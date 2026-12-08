@@ -17,7 +17,7 @@
 出典: JR東日本 駅の時刻表（https://timetables.jreast.co.jp/）
 使い方: python3 tools/fetch_jr_times.py [1方面あたりの列車数]
 """
-import json, os, re, sys, time, html, random, urllib.request, collections
+import json, os, re, sys, time, html, random, statistics, urllib.request, collections
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "data", "jr_times.json")
@@ -93,7 +93,7 @@ def stop_class(stops):
 def main():
     cache = os.path.join(ROOT, ".cache", "jreast")
     best = {}          # (駅A,駅B) → {"min":分, "kind":種別}（検証用）
-    seg = {}           # (駅A,駅B,種別) → 分（隣り合う停車駅。経路データ用）
+    seg = {}           # (駅A,駅B,種別) → [分, ...]（隣り合う停車駅。経路データ用）
     trains_read = 0
     rng = random.Random(7)
 
@@ -135,9 +135,7 @@ def main():
                     mins = stops[i + 1][1] - stops[i][1]
                     if not (0 < mins < 200) or a == b:
                         continue
-                    k = (a, b, kd)
-                    if k not in seg or mins < seg[k]:
-                        seg[k] = mins
+                    seg.setdefault((a, b, kd), []).append(mins)
                 # ② 任意の2駅の組。検証（突き合わせ）に使う。
                 for i in range(len(stops)):
                     for j in range(i + 1, len(stops)):
@@ -152,7 +150,10 @@ def main():
 
     out = [{"from": a, "to": b, "min": v["min"], "kind": v["kind"]} for (a, b), v in best.items()]
     out.sort(key=lambda x: (x["from"], x["to"]))
-    segs = [{"from": a, "to": b, "kind": k, "min": m} for (a, b, k), m in sorted(seg.items())]
+    # 区間の代表値は最小値ではなく中央値。列車ごとの最速をつなぐと、
+    # どの列車でも出せない速さになってしまう（大宮→千葉で実際より15分短くなった）。
+    segs = [{"from": a, "to": b, "kind": k, "min": int(statistics.median(v))}
+            for (a, b, k), v in sorted(seg.items())]
     json.dump({"source": "JR東日本 駅の時刻表 https://timetables.jreast.co.jp/",
                "trains": trains_read, "segments": segs, "pairs": out},
               open(OUT, "w", encoding="utf-8"), ensure_ascii=False)
