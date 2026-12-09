@@ -38,11 +38,19 @@ def gc_km(a, b):
 # 事業者限定のデータ（京王など）はその会社の駅しか出てこないので対象外。
 NATIONWIDE = {"jr_times.json"}
 
+# 実測の時刻データ。各社ごとに tools/fetch_*.py が作る。
+REAL_FILES = ("jr_times.json", "keio_times.json", "keikyu_times.json",
+              "seibu_times.json", "keisei_times.json")
+
 # 別料金が要る列車。京急の特急・快特は追加料金なしなので、有料は
 # ウィング号（座席指定）だけ。
 PAID_KINDS = {"jr_times.json": ("新幹線", "特急", "ライナー"),
               "keio_times.json": ("ライナー",),
-              "keikyu_times.json": ("ウィング",)}
+              "keikyu_times.json": ("ウィング",),
+              # 西武のレッドアロー／ラビュー・S-TRAIN・拝島ライナー、
+              # 京成のスカイライナー等は別料金
+              "seibu_times.json": ("特急", "S-TRAIN", "ライナー"),
+              "keisei_times.json": ("ライナー", "スカイライナー")}
 
 
 def is_paid(kind, src):
@@ -81,7 +89,7 @@ def load():
     st = json.load(open(os.path.join(ROOT, "data", "stations.json"), encoding="utf-8"))
     rt = json.load(open(os.path.join(ROOT, "data", "routing.json"), encoding="utf-8"))
     jr = {"trains": 0, "pairs": []}
-    for f in ("jr_times.json", "keio_times.json", "keikyu_times.json"):
+    for f in REAL_FILES:
         p = os.path.join(ROOT, "data", f)
         if os.path.exists(p):
             d = json.load(open(p, encoding="utf-8"))
